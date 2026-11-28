@@ -25,6 +25,8 @@ as gaps. Every gap below was verified against `src/` on the filing date (2026-11
 | [0013](0013-metrics-label-cardinality.md) | Unbounded Prometheus label cardinality from `algo_id` / scrip | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
 | [0014](0014-otr-accounting-order.md) | Refused orders inflate OTR; scrip breach halts whole algo; slice ceil bug | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
 | [0015](0015-latency-sla-ci-gate.md) | Latency SLA and allocation claim not verified in CI | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
+| [0016](0016-options-capital-lot-and-fee-drag-suitability-gate.md) | Missing small-capital options lot, margin, and fee-drag suitability gate | High | open | [0004](../plans/0004-options-small-capital-suitability-and-concentration-gates.md) |
+| [0017](0017-portfolio-accumulation-and-sector-concentration-gate.md) | Missing portfolio-level single-scrip and sector accumulation gate | High | open | [0004](../plans/0004-options-small-capital-suitability-and-concentration-gates.md) |
 
 ## Closed Gaps
 
