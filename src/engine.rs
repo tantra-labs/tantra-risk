@@ -20,6 +20,9 @@ use crate::sizing_gate::SizingRiskRefusal;
 use crate::trade_plan_gate::{StopProtectionConfig, validate_stop_update, validate_trade_plan};
 
 use crate::algo_registry::AlgoIdRegistry;
+use crate::concentration_gate::{
+    ConcentrationInput, ConcentrationLimits, ConcentrationReport, evaluate_concentration,
+};
 use crate::limits::RiskLimits;
 use crate::options_suitability_gate::{
     OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
@@ -1516,6 +1519,28 @@ impl RiskEngine {
                     _ => Ok(check),
                 },
             }
+        };
+        if let Err(refusal) = &outcome {
+            self.record_refusal(refusal);
+        }
+        outcome
+    }
+
+    /// Portfolio accumulation gate shared by research proposals and pre-trade staging (gap 0017).
+    ///
+    /// Halt maps to `GlobalHalted`. Reduce-only is NOT applied here: the gate
+    /// itself exempts risk-reducing orders. Every refusal is recorded.
+    pub fn check_portfolio_concentration(
+        &mut self,
+        input: &ConcentrationInput,
+        limits: &ConcentrationLimits,
+    ) -> Result<ConcentrationReport, RiskRefusal> {
+        let outcome = if let GlobalState::Halted { reason, .. } = &self.global_state {
+            Err(RiskRefusal::GlobalHalted {
+                reason: reason.clone(),
+            })
+        } else {
+            evaluate_concentration(input, limits)
         };
         if let Err(refusal) = &outcome {
             self.record_refusal(refusal);

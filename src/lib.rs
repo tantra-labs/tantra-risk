@@ -18,6 +18,7 @@
 //! - Maximum notional, position size, exchange freeze limit slicing, and event-time rate limiting
 //! - Dynamic position sizing risk budget gate ([`validate_sizing_request`])
 //! - Small-capital options suitability gate ([`evaluate_options_suitability`], [`RiskEngine::check_options_suitability`])
+//! - Portfolio single-scrip / underlying / sector concentration gate ([`evaluate_concentration`], [`RiskEngine::check_portfolio_concentration`])
 //! - Institutional Prometheus metrics ([`RiskMetrics`]) and OpenTelemetry W3C distributed trace context propagation
 
 // `RiskRefusal` deliberately returns large aggregate payloads (e.g. the embedded
@@ -28,6 +29,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod algo_registry;
+pub mod concentration_gate;
 pub mod engine;
 pub mod error;
 pub mod limits;
@@ -41,6 +43,10 @@ pub mod tool_hints;
 pub mod trade_plan_gate;
 
 pub use algo_registry::AlgoIdRegistry;
+pub use concentration_gate::{
+    ConcentrationInput, ConcentrationLimits, ConcentrationReport, InstrumentClassification,
+    ProposedExposure, WeightChange, evaluate_concentration,
+};
 pub use engine::RiskEngine;
 pub use error::RiskError;
 pub use limits::{OrderRateLimit, RiskLimits, RiskStrictness};
@@ -53,5 +59,5 @@ pub use otr::{OtrConfig, OtrTracker};
 pub use refusal::{ReferenceField, RiskRefusal};
 pub use sizing_gate::{SizingRiskRefusal, validate_sizing_request};
 pub use state::{AlgoState, GlobalState};
-pub use tool_hints::{ToolRiskHint, risk_classification};
+pub use tool_hints::{McpToolAnnotations, ToolRiskHint, risk_classification};
 pub use trade_plan_gate::{StopProtectionConfig, validate_stop_update, validate_trade_plan};

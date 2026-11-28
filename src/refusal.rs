@@ -146,6 +146,52 @@ pub enum RiskRefusal {
         max_pct: Decimal,
     },
 
+    /// Single-scrip weight would exceed the configured cap (concentration gate).
+    SingleScripConcentrationExceeded {
+        /// Instrument whose weight breaches
+        instrument: InstrumentId,
+        /// Weight (fraction of equity) before the proposal
+        pre_weight: Decimal,
+        /// Weight (fraction of equity) after the proposal
+        post_weight: Decimal,
+        /// Configured maximum weight
+        max_weight: Decimal,
+    },
+
+    /// Aggregate exposure to one underlying would exceed the configured cap.
+    UnderlyingExposureExceeded {
+        /// Underlying whose aggregate weight breaches
+        underlying: InstrumentId,
+        /// Weight (fraction of equity) before the proposal
+        pre_weight: Decimal,
+        /// Weight (fraction of equity) after the proposal
+        post_weight: Decimal,
+        /// Configured maximum weight
+        max_weight: Decimal,
+    },
+
+    /// Aggregate sector exposure would exceed the configured cap.
+    SectorConcentrationExceeded {
+        /// Sector whose aggregate weight breaches
+        sector: tantra_core::Sector,
+        /// Weight (fraction of equity) before the proposal
+        pre_weight: Decimal,
+        /// Weight (fraction of equity) after the proposal
+        post_weight: Decimal,
+        /// Configured maximum weight
+        max_weight: Decimal,
+    },
+
+    /// Effective number of holdings (1/HHI) would fall below the diversified-plan minimum.
+    InsufficientDiversification {
+        /// Effective holdings before the proposal
+        pre_effective_holdings: Decimal,
+        /// Effective holdings after the proposal
+        post_effective_holdings: Decimal,
+        /// Configured minimum effective holdings
+        min_effective_holdings: Decimal,
+    },
+
     /// Gross leverage for MIS (intraday) products exceeds configured limit.
     MisLeverageExceeded {
         /// Gross exposure in INR
@@ -250,6 +296,8 @@ pub enum ReferenceField {
     FreezeLimit,
     /// Total portfolio equity (non-positive or unavailable).
     TotalEquity,
+    /// Sector classification for an instrument (concentration gate).
+    SectorClassification,
 }
 
 impl fmt::Display for RiskRefusal {
@@ -347,6 +395,41 @@ impl fmt::Display for RiskRefusal {
             Self::ReduceOnlyViolation { details } => {
                 write!(f, "Reduce-only mode violation: {details}")
             }
+            Self::SingleScripConcentrationExceeded {
+                instrument,
+                pre_weight,
+                post_weight,
+                max_weight,
+            } => write!(
+                f,
+                "Single-scrip concentration exceeded for {instrument}: weight {pre_weight} -> {post_weight} > max {max_weight}"
+            ),
+            Self::UnderlyingExposureExceeded {
+                underlying,
+                pre_weight,
+                post_weight,
+                max_weight,
+            } => write!(
+                f,
+                "Underlying exposure exceeded for {underlying}: weight {pre_weight} -> {post_weight} > max {max_weight}"
+            ),
+            Self::SectorConcentrationExceeded {
+                sector,
+                pre_weight,
+                post_weight,
+                max_weight,
+            } => write!(
+                f,
+                "Sector concentration exceeded for {sector}: weight {pre_weight} -> {post_weight} > max {max_weight}"
+            ),
+            Self::InsufficientDiversification {
+                pre_effective_holdings,
+                post_effective_holdings,
+                min_effective_holdings,
+            } => write!(
+                f,
+                "Insufficient diversification: effective holdings {pre_effective_holdings} -> {post_effective_holdings} < min {min_effective_holdings}"
+            ),
             Self::PositionConcentrationExceeded {
                 instrument,
                 position_value,
@@ -463,6 +546,10 @@ impl RiskRefusal {
             Self::MaxNotionalExceeded { .. } => "max_notional_exceeded",
             Self::MaxQuantityExceeded { .. } => "max_quantity_exceeded",
             Self::FreezeLimitExceeded { .. } => "freeze_limit_exceeded",
+            Self::SingleScripConcentrationExceeded { .. } => "single_scrip_concentration_exceeded",
+            Self::UnderlyingExposureExceeded { .. } => "underlying_exposure_exceeded",
+            Self::SectorConcentrationExceeded { .. } => "sector_concentration_exceeded",
+            Self::InsufficientDiversification { .. } => "insufficient_diversification",
             Self::OrderRateExceeded { .. } => "order_rate_exceeded",
             Self::DailyLossExceeded { .. } => "daily_loss_exceeded",
             Self::ReduceOnlyViolation { .. } => "reduce_only_violation",

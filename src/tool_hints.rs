@@ -9,6 +9,9 @@
 //! represents, so the annotation logic lives next to the risk classification
 //! instead of being hand-duplicated inside the MCP crate.
 //!
+//! The unified MCP/ACP ToolCatalog (tantra-agent plan 0022) attaches these
+//! annotations per tool; registration lives there, classification lives here.
+//!
 //! Pure and side-effect free: classification is a total, deterministic map
 //! from the closed [`tantra_core::Decision`] grammar to a [`ToolRiskHint`].
 //!
@@ -36,6 +39,26 @@ pub enum ToolRiskHint {
     /// The tool is safe to retry with the same inputs (no state change on
     /// repeat). Reserved for tools that map here in future phases.
     Idempotent,
+    /// Writes platform-local state only (e.g. `publish_research_dossier`); never
+    /// moves money or contacts a venue.
+    LocalWrite,
+    /// Has a side effect outside the platform (e.g. staging an order with a
+    /// broker) without itself executing a trade.
+    ExternalSideEffect,
+}
+
+/// Full MCP tool annotation set for a [`ToolRiskHint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolAnnotations {
+    /// Tool does not modify any state.
+    pub read_only_hint: bool,
+    /// Tool may perform destructive (money-moving) updates.
+    pub destructive_hint: bool,
+    /// Repeating the call with the same inputs has no additional effect.
+    pub idempotent_hint: bool,
+    /// Tool interacts with entities outside the platform.
+    pub open_world_hint: bool,
 }
 
 impl ToolRiskHint {
@@ -46,6 +69,25 @@ impl ToolRiskHint {
             Self::ReadOnly => "readOnlyHint",
             Self::Destructive => "destructiveHint",
             Self::Idempotent => "idempotentHint",
+            Self::LocalWrite => "readOnlyHint",
+            Self::ExternalSideEffect => "openWorldHint",
+        }
+    }
+
+    /// The full MCP annotation set for this hint.
+    pub const fn annotations(self) -> McpToolAnnotations {
+        let (read_only_hint, destructive_hint, idempotent_hint, open_world_hint) = match self {
+            Self::ReadOnly => (true, false, true, false),
+            Self::Idempotent => (false, false, true, false),
+            Self::LocalWrite => (false, false, false, false),
+            Self::ExternalSideEffect => (false, false, false, true),
+            Self::Destructive => (false, true, false, true),
+        };
+        McpToolAnnotations {
+            read_only_hint,
+            destructive_hint,
+            idempotent_hint,
+            open_world_hint,
         }
     }
 }
