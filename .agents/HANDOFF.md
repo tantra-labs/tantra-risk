@@ -1,7 +1,7 @@
 # HANDOFF — tantra-risk
 
-**Status**: Gap 0006 (fail-closed reference data) closed 2026-11-28 (`9bfb3c2`); plan 0003
-(design review 2026-11) gaps 0007–0015 open.
+**Status**: Gaps 0006 (fail-closed reference data, `9bfb3c2`) and 0007 (modify passes the full gate,
+`3408d9d`) closed 2026-11-28; plan 0003 (design review 2026-11) gaps 0008–0015 open.
 **Date**: 2026-11-28 · Repo: `tantra-risk` · Branch: `main`
 
 ## Phase / Slice Status
@@ -10,6 +10,9 @@
   `max_reference_age_ms`, `MissingReferenceData` / `StaleReferenceData`, `RiskEngine::unconfigured()`,
   one shared reference-rules helper for `check_order` + `check_order_fast`. Needs tantra-core
   `PriceBand::as_of` (`b2cef47`).
+- **Gap 0007** (`3408d9d`): `ModifyOrder` runs gate state, OTR (as a modification), band on `new_price`,
+  max qty/freeze/notional on `new_qty`, daily loss; no-op modify refused; cancels always allowed.
+  `evaluate_core_checks` / `check_reference_rules` are now composed of reusable private helpers.
 - Plan 0002 (gaps 0001–0004: reduce-only, collar, fast-path OTR parity, OTR windows) shipped in `9a0bc59`.
 
 ## Decisions & Discoveries
@@ -23,12 +26,14 @@
   means FailClosed.
 - Gap 0012 interaction: `check_decision` keys every `PlaceOrder` as NSE, so NFO decisions skip the F&O
   freeze-entry rule until 0012 lands.
+- Modify limits (position-free gate): price-only modifies are not notional-checked and exposure increase vs
+  the resting order is not detected (upstream OMS owns that); modifies don't count toward `order_rate_limit`.
 - Reduce-only is position-free by design (close-long approximation); see `docs/design/code-reduce-only.md`.
 - `check_order_fast` stays zero-allocation; bench ~3.7 µs per check (2026-11-27).
 
 ## Immediate Next Step
 
-- Gap 0007 (modify-order bypasses halts), then the rest of plan 0003.
+- Gap 0008 (bounded rate windows), then the rest of plan 0003 (0009–0015).
 
 ## Operating Invariants
 

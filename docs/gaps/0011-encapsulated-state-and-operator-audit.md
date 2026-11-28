@@ -30,4 +30,4 @@ Any holder of `&mut RiskEngine` (including strategy-adjacent code such as `tantr
 ## Related
 
 - Root gap 0023 (tamper-evident audit trail unification); `tantra-exec/docs/gaps/0009-audit-wal-integrity.md`.
-- [0007](0007-modify-order-bypasses-halts.md), [0010](0010-shared-risk-state-and-kill-switch.md).
+- Closed 0007 (`3408d9d`), [0010](0010-shared-risk-state-and-kill-switch.md).

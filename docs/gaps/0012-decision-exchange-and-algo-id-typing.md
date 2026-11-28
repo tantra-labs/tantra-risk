@@ -27,4 +27,4 @@ An AI decision for a non-NSE symbol, or a segment-qualified one, bypasses config
 ## Related
 
 - Provider repo: `tantra-core` (Decision shape, `AlgoId` newtype); tantra-core plan 0006 R5.
-- Closed 0006 (`9bfb3c2`), [0007](0007-modify-order-bypasses-halts.md), [0013](0013-metrics-label-cardinality.md).
+- Closed 0006 (`9bfb3c2`) and 0007 (`3408d9d`; `ModifyOrder` already uses the decision's own `InstrumentId`), [0013](0013-metrics-label-cardinality.md).
