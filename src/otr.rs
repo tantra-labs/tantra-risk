@@ -105,7 +105,18 @@ impl OtrTracker {
         });
     }
 
-    /// Record an order modification or cancellation.
+    /// Record a modification of a resting order (counts as a mod/cancel event
+    /// in the sliding-window OTR).
+    pub fn record_order_modification(&mut self, ts: DateTime<Utc>) {
+        self.orders_modified += 1;
+        self.events.push_back(OrderEvent {
+            ts,
+            kind: OrderEventKind::ModOrCancel,
+        });
+    }
+
+    /// Record an order cancellation (name kept for API compatibility; use
+    /// [`record_order_modification`](Self::record_order_modification) for modifies).
     pub fn record_order_mod_or_cancel(&mut self, ts: DateTime<Utc>) {
         self.orders_cancelled += 1;
         self.events.push_back(OrderEvent {

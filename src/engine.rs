@@ -61,6 +61,15 @@ pub struct RiskEngine {
 /// Fail-closed engine with default (empty) limits; not for live use. Build live
 /// engines with [`RiskEngine::new`] from validated [`RiskLimits`], or use
 /// [`RiskEngine::unconfigured`] for a placeholder that refuses every order.
+/// Kind of operation passing through the shared gate-state and OTR checks.
+#[derive(Debug, Clone, Copy)]
+enum GateOp {
+    /// New order placement on the given side.
+    Place(OrderSide),
+    /// Modification of a resting order.
+    Modify,
+}
+
 impl Default for RiskEngine {
     fn default() -> Self {
         Self {
@@ -381,44 +390,72 @@ impl RiskEngine {
                 self.evaluate_core(algo_id, &inst, *side, *qty, *price_limit, now, None)
             }
             Decision::Hold { .. } => Ok(()),
+            // Cancels are always allowed, including under global halt, reduce-only,
+            // market circuit and algo halt: they only reduce risk.
             Decision::CancelAll { algo_id, .. } => {
                 if let Some(id) = algo_id {
                     self.record_cancellation(id, now);
                 }
                 Ok(())
             }
+            // Always allowed (see above); recorded on the algo and scrip trackers.
             Decision::CancelOrder {
                 instrument,
                 algo_id,
                 ..
             } => {
                 if let Some(id) = algo_id {
-                    self.record_cancellation(id, now);
+                    self.record_cancellation_for_scrip(id, instrument, now);
                 }
-                // Cancel order doesn't add risk, just record
-                let _ = instrument;
                 Ok(())
             }
+            // A modify passes the same gate state, OTR and reference-data rules as a
+            // placement, using the decision's own instrument (it carries its exchange).
+            // No price collar: a modify does not create a market order. The gate is
+            // position-free, so a price-only modify cannot be notional-checked (the
+            // original quantity is unknown) and exposure increase versus the resting
+            // order cannot be detected; the upstream OMS owns that. Modifies do not
+            // touch `order_history` / the order rate limit (out of scope).
             Decision::ModifyOrder {
                 instrument,
+                new_qty,
+                new_price,
                 algo_id,
                 ..
             } => {
-                // Modifications are recorded as order operations
-                let _ = instrument;
-                if self.global_state == GlobalState::ReduceOnly {
-                    let r = RiskRefusal::ReduceOnlyViolation {
-                        details: "platform is reduce-only; order modifications are not permitted \
-                                  (risk reduction cannot be verified without order state)"
-                            .to_string(),
+                if new_qty.is_none() && new_price.is_none() {
+                    let r = RiskRefusal::InvalidOrder {
+                        error: "modify must change price or quantity".to_string(),
                     };
                     self.record_refusal(&r);
                     return Err(r);
                 }
-                self.record_cancellation(algo_id, now);
-                Ok(())
+                self.check_gate_state(algo_id, GateOp::Modify, now)?;
+                self.check_otr(algo_id, instrument, GateOp::Modify, now)?;
+                if let Err(r) = self.check_modify_reference(instrument, *new_qty, *new_price, now) {
+                    self.record_refusal(&r);
+                    return Err(r);
+                }
+                self.check_daily_loss(now)
             }
         }
+    }
+
+    /// Reference-data rules for a modify: staleness and band for `new_price`;
+    /// max quantity, freeze limit and notional for `new_qty`.
+    fn check_modify_reference(
+        &self,
+        instrument: &InstrumentId,
+        new_qty: Option<Quantity>,
+        new_price: Option<Price>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        self.check_price_band(instrument, new_price, now)?;
+        if let Some(qty) = new_qty {
+            self.check_quantity_limits(instrument, qty)?;
+            self.check_notional(instrument, qty, new_price)?;
+        }
+        Ok(())
     }
 
     /// Synchronously check an outgoing OrderRequest before sending to broker.
@@ -536,6 +573,20 @@ impl RiskEngine {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        self.check_price_band(instrument, limit_price, now)?;
+        self.check_market_collar(instrument, side, limit_price)?;
+        self.check_quantity_limits(instrument, quantity)?;
+        self.check_notional(instrument, quantity, limit_price)
+    }
+
+    /// Steps 4.0 and 4: reference staleness (fail-closed only) and limit-price
+    /// band containment. A `None` price skips the containment check.
+    fn check_price_band(
+        &self,
+        instrument: &InstrumentId,
+        limit_price: Option<Price>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
         let strict = self.limits.strictness.is_fail_closed();
         let band = self.price_bands.get(instrument);
 
@@ -566,6 +617,19 @@ impl RiskEngine {
                 return Err(RiskRefusal::PriceBandViolation { price, band: *band });
             }
         }
+
+        Ok(())
+    }
+
+    /// Step 4.5: market-order price collar (only applies when `limit_price` is `None`).
+    fn check_market_collar(
+        &self,
+        instrument: &InstrumentId,
+        side: OrderSide,
+        limit_price: Option<Price>,
+    ) -> Result<(), RiskRefusal> {
+        let strict = self.limits.strictness.is_fail_closed();
+        let band = self.price_bands.get(instrument);
 
         // 4.5 Market-Order Price Collar Check
         if limit_price.is_none() {
@@ -616,6 +680,17 @@ impl RiskEngine {
             }
         }
 
+        Ok(())
+    }
+
+    /// Steps 5 and 5.5: max quantity per order and per-scrip freeze limit.
+    fn check_quantity_limits(
+        &self,
+        instrument: &InstrumentId,
+        quantity: Quantity,
+    ) -> Result<(), RiskRefusal> {
+        let strict = self.limits.strictness.is_fail_closed();
+
         // 5. Hard Maximum Quantity Check
         if let Some(max_qty) = self.limits.max_quantity_per_order {
             if quantity.value() > max_qty.value() {
@@ -652,6 +727,19 @@ impl RiskEngine {
             }
         }
 
+        Ok(())
+    }
+
+    /// Step 6: max notional, priced at `limit_price` else the band reference.
+    fn check_notional(
+        &self,
+        instrument: &InstrumentId,
+        quantity: Quantity,
+        limit_price: Option<Price>,
+    ) -> Result<(), RiskRefusal> {
+        let strict = self.limits.strictness.is_fail_closed();
+        let band = self.price_bands.get(instrument);
+
         // 6. Hard Maximum Notional Check
         if let Some(max_notional) = self.limits.max_notional_per_order {
             let eval_price = match (limit_price, band) {
@@ -687,6 +775,63 @@ impl RiskEngine {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        let op = GateOp::Place(side);
+        // 1-2.5. Kill-switch, reduce-only, market circuit, algo halt, algo registry.
+        self.check_gate_state(algo_id, op, now)?;
+
+        // 3-3.5. Algo and per-scrip OTR (records the placement).
+        self.check_otr(algo_id, instrument, op, now)?;
+
+        // 4-6. Reference-data rules: staleness, price band, market collar,
+        //      max quantity, freeze limit, max notional (shared by both pipelines).
+        if let Err(r) = self.check_reference_rules(instrument, side, quantity, limit_price, now) {
+            self.record_refusal(&r);
+            return Err(r);
+        }
+
+        // 7. Maximum Daily Loss Check
+        self.check_daily_loss(now)?;
+
+        // 8. Order Rate Limit Check (Sliding Event-Time Window)
+        if let Some(rate_limit) = self.limits.order_rate_limit {
+            let window_duration = chrono::Duration::milliseconds(rate_limit.window_ms as i64);
+            let cutoff = now - window_duration;
+
+            // Evict expired entries
+            while let Some(front) = self.order_history.front() {
+                if *front < cutoff {
+                    self.order_history.pop_front();
+                } else {
+                    break;
+                }
+            }
+
+            if self.order_history.len() >= rate_limit.max_orders as usize {
+                let r = RiskRefusal::OrderRateExceeded {
+                    count: self.order_history.len() as u32,
+                    limit: rate_limit.max_orders,
+                    window_ms: rate_limit.window_ms,
+                };
+                self.record_refusal(&r);
+                return Err(r);
+            }
+        }
+
+        // All checks passed! Record order in rate limiter only
+        // (algo and scrip trackers already recorded before their respective checks)
+        self.order_history.push_back(now);
+
+        Ok(())
+    }
+
+    /// Steps 1-2.5: global kill-switch, reduce-only, market circuit, per-algo
+    /// halt (with auto-resume) and SEBI algo registry. Records refusals.
+    fn check_gate_state(
+        &mut self,
+        algo_id: &str,
+        op: GateOp,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
         // 1. Global Kill-Switch Check
         if let GlobalState::Halted { reason, .. } = &self.global_state {
             let r = RiskRefusal::GlobalHalted {
@@ -703,13 +848,24 @@ impl RiskEngine {
         // Decision record: docs/design/code-reduce-only.md (workspace ADR
         // 0002-reduce-only-contract.md); position-aware reduction is enforced
         // upstream by tantra-runtime-api-rest::orders::state_refusal.
-        if self.global_state == GlobalState::ReduceOnly && side == OrderSide::Buy {
-            let r = RiskRefusal::ReduceOnlyViolation {
-                details: "platform is reduce-only; BUY (order-opening) orders are not permitted"
-                    .to_string(),
+        if self.global_state == GlobalState::ReduceOnly {
+            let details = match op {
+                GateOp::Place(OrderSide::Buy) => {
+                    Some("platform is reduce-only; BUY (order-opening) orders are not permitted")
+                }
+                GateOp::Place(OrderSide::Sell) => None,
+                GateOp::Modify => Some(
+                    "platform is reduce-only; order modifications are not permitted \
+                     (risk reduction cannot be verified without order state)",
+                ),
             };
-            self.record_refusal(&r);
-            return Err(r);
+            if let Some(details) = details {
+                let r = RiskRefusal::ReduceOnlyViolation {
+                    details: details.to_string(),
+                };
+                self.record_refusal(&r);
+                return Err(r);
+            }
         }
 
         // 1.5 Market-Wide Index Circuit Breaker Check
@@ -774,11 +930,26 @@ impl RiskEngine {
             return Err(r);
         }
 
+        Ok(())
+    }
+
+    /// Steps 3-3.5: algo and per-scrip sliding-window OTR. Records the operation
+    /// (placement or modification) before checking, and trips the algo halt on breach.
+    fn check_otr(
+        &mut self,
+        algo_id: &str,
+        instrument: &InstrumentId,
+        op: GateOp,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
         // 3. SEBI Order-to-Trade Ratio Check
         let tracker = self.algo_trackers.entry(algo_id.to_string()).or_default();
 
         // Record this order placement before checking OTR
-        tracker.record_order_placement(now);
+        match op {
+            GateOp::Place(_) => tracker.record_order_placement(now),
+            GateOp::Modify => tracker.record_order_modification(now),
+        }
 
         // Check sliding-window OTR over the configured short-term window
         let window_otr = tracker.window_otr(now, self.otr_config.window_1min_ms);
@@ -817,7 +988,10 @@ impl RiskEngine {
         let scrip_tracker = self.scrip_trackers.entry(instrument.clone()).or_default();
 
         // Record this order placement before checking scrip OTR
-        scrip_tracker.record_order_placement(now);
+        match op {
+            GateOp::Place(_) => scrip_tracker.record_order_placement(now),
+            GateOp::Modify => scrip_tracker.record_order_modification(now),
+        }
 
         let scrip_window_otr = scrip_tracker.window_otr(now, self.otr_config.window_1min_ms);
         crate::metrics::global_metrics().set_otr_ratio(
@@ -846,13 +1020,11 @@ impl RiskEngine {
             return Err(r);
         }
 
-        // 4-6. Reference-data rules: staleness, price band, market collar,
-        //      max quantity, freeze limit, max notional (shared by both pipelines).
-        if let Err(r) = self.check_reference_rules(instrument, side, quantity, limit_price, now) {
-            self.record_refusal(&r);
-            return Err(r);
-        }
+        Ok(())
+    }
 
+    /// Step 7: maximum daily loss; a breach trips the global kill-switch.
+    fn check_daily_loss(&mut self, now: DateTime<Utc>) -> Result<(), RiskRefusal> {
         // 7. Maximum Daily Loss Check
         if let Some(max_loss) = self.limits.max_daily_loss {
             if self.daily_loss >= max_loss {
@@ -872,35 +1044,6 @@ impl RiskEngine {
                 return Err(r);
             }
         }
-
-        // 8. Order Rate Limit Check (Sliding Event-Time Window)
-        if let Some(rate_limit) = self.limits.order_rate_limit {
-            let window_duration = chrono::Duration::milliseconds(rate_limit.window_ms as i64);
-            let cutoff = now - window_duration;
-
-            // Evict expired entries
-            while let Some(front) = self.order_history.front() {
-                if *front < cutoff {
-                    self.order_history.pop_front();
-                } else {
-                    break;
-                }
-            }
-
-            if self.order_history.len() >= rate_limit.max_orders as usize {
-                let r = RiskRefusal::OrderRateExceeded {
-                    count: self.order_history.len() as u32,
-                    limit: rate_limit.max_orders,
-                    window_ms: rate_limit.window_ms,
-                };
-                self.record_refusal(&r);
-                return Err(r);
-            }
-        }
-
-        // All checks passed! Record order in rate limiter only
-        // (algo and scrip trackers already recorded before their respective checks)
-        self.order_history.push_back(now);
 
         Ok(())
     }
