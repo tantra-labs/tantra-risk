@@ -13,12 +13,18 @@ use tantra_core::{
     Price, PriceBand, Quantity, RiskBudget, TraceContext,
 };
 
+use tantra_core::OptionsCapitalCheck;
+
 use crate::error::RiskError;
 use crate::sizing_gate::SizingRiskRefusal;
 use crate::trade_plan_gate::{StopProtectionConfig, validate_stop_update, validate_trade_plan};
 
 use crate::algo_registry::AlgoIdRegistry;
 use crate::limits::RiskLimits;
+use crate::options_suitability_gate::{
+    OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
+    evaluate_options_suitability,
+};
 use crate::otr::{OtrConfig, OtrTracker};
 use crate::refusal::{ReferenceField, RiskRefusal};
 use crate::state::{AlgoState, GlobalState, MarketCircuitHalt};
@@ -1473,5 +1479,47 @@ impl RiskEngine {
             self.record_refusal(refusal);
         }
         result
+    }
+
+    /// Non-bypassable options suitability check shared by agent research tools
+    /// (`options_feasibility_check`) and pre-trade F&O order staging (gap 0016).
+    ///
+    /// Global halt maps to `GlobalHalted`; reduce-only maps to `ReduceOnlyViolation`
+    /// (options candidates open exposure); malformed input maps to `InvalidOrder`;
+    /// a Refused verdict maps to `OptionsSuitabilityRefused`. Suitable and
+    /// Conditional return the full check. Every refusal is recorded.
+    pub fn check_options_suitability(
+        &mut self,
+        input: &OptionsSuitabilityInput,
+        limits: &OptionsSuitabilityLimits,
+    ) -> Result<OptionsCapitalCheck, RiskRefusal> {
+        let outcome = if let GlobalState::Halted { reason, .. } = &self.global_state {
+            Err(RiskRefusal::GlobalHalted {
+                reason: reason.clone(),
+            })
+        } else if self.global_state == GlobalState::ReduceOnly {
+            Err(RiskRefusal::ReduceOnlyViolation {
+                details: "options candidate opens new exposure while reduce-only".to_string(),
+            })
+        } else {
+            match evaluate_options_suitability(input, limits) {
+                Err(OptionsSuitabilityError::InvalidInput(error))
+                | Err(OptionsSuitabilityError::InvalidLimits(error)) => {
+                    Err(RiskRefusal::InvalidOrder { error })
+                }
+                Ok(check) => match check.verdict() {
+                    tantra_core::SuitabilityVerdict::Refused { reasons } => {
+                        Err(RiskRefusal::OptionsSuitabilityRefused {
+                            reasons: reasons.clone(),
+                        })
+                    }
+                    _ => Ok(check),
+                },
+            }
+        };
+        if let Err(refusal) = &outcome {
+            self.record_refusal(refusal);
+        }
+        outcome
     }
 }

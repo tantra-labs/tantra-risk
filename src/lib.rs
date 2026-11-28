@@ -17,6 +17,7 @@
 //! - Global emergency kill-switch and per-algo halt controls
 //! - Maximum notional, position size, exchange freeze limit slicing, and event-time rate limiting
 //! - Dynamic position sizing risk budget gate ([`validate_sizing_request`])
+//! - Small-capital options suitability gate ([`evaluate_options_suitability`], [`RiskEngine::check_options_suitability`])
 //! - Institutional Prometheus metrics ([`RiskMetrics`]) and OpenTelemetry W3C distributed trace context propagation
 
 // `RiskRefusal` deliberately returns large aggregate payloads (e.g. the embedded
@@ -31,6 +32,7 @@ pub mod engine;
 pub mod error;
 pub mod limits;
 pub mod metrics;
+pub mod options_suitability_gate;
 pub mod otr;
 pub mod refusal;
 pub mod sizing_gate;
@@ -43,6 +45,10 @@ pub use engine::RiskEngine;
 pub use error::RiskError;
 pub use limits::{OrderRateLimit, RiskLimits, RiskStrictness};
 pub use metrics::{RISK_EVAL_BUCKETS, RiskMetrics, global_metrics};
+pub use options_suitability_gate::{
+    OptionsRiskProfile, OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
+    evaluate_options_suitability,
+};
 pub use otr::{OtrConfig, OtrTracker};
 pub use refusal::{ReferenceField, RiskRefusal};
 pub use sizing_gate::{SizingRiskRefusal, validate_sizing_request};

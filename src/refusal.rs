@@ -207,6 +207,12 @@ pub enum RiskRefusal {
         new_stop: Price,
     },
 
+    /// Options candidate refused by the small-capital suitability gate (gap 0016).
+    OptionsSuitabilityRefused {
+        /// Non-empty refusal reasons from the gate.
+        reasons: Vec<tantra_core::SuitabilityReason>,
+    },
+
     /// Order failed structural or tick validation.
     InvalidOrder {
         /// Description of failure
@@ -409,6 +415,14 @@ impl fmt::Display for RiskRefusal {
                 f,
                 "Trailing stop may not widen: new stop {new_stop} loosens current stop {current_stop}"
             ),
+            Self::OptionsSuitabilityRefused { reasons } => {
+                let joined = reasons
+                    .iter()
+                    .map(|r| r.detail.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                write!(f, "Options suitability refused: {joined}")
+            }
             Self::InvalidOrder { error } => write!(f, "Invalid order: {error}"),
             Self::MissingReferenceData { instrument, field } => match instrument {
                 Some(i) => write!(f, "Missing reference data for {i}: {field:?}"),
@@ -460,6 +474,7 @@ impl RiskRefusal {
             Self::StopOutsidePriceCollar { .. } => "stop_outside_price_collar",
             Self::MaxLossExceeded { .. } => "max_loss_exceeded",
             Self::StopWideningDenied { .. } => "stop_widening_denied",
+            Self::OptionsSuitabilityRefused { .. } => "options_suitability_refused",
             Self::InvalidOrder { .. } => "invalid_order",
             Self::MissingReferenceData { .. } => "missing_reference_data",
             Self::StaleReferenceData { .. } => "stale_reference_data",
