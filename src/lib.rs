@@ -45,7 +45,7 @@ pub mod trade_plan_gate;
 pub use algo_registry::AlgoIdRegistry;
 pub use concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, InstrumentClassification,
-    ProposedExposure, WeightChange, evaluate_concentration,
+    InstrumentEntry, ProposedExposure, WeightChange, evaluate_concentration,
 };
 pub use engine::RiskEngine;
 pub use error::RiskError;

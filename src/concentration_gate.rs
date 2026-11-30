@@ -13,6 +13,63 @@ use tantra_core::{InstrumentId, Money, Sector};
 use crate::error::RiskError;
 use crate::refusal::{ReferenceField, RiskRefusal};
 
+/// One `(instrument, value)` entry of an [`InstrumentId`]-keyed map on the wire.
+///
+/// A struct key is not a JSON object key, so these maps cross JSON as
+/// `[{"instrument": .., "value": ..}]` lists (tantra-ffi plan 0006).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstrumentEntry<V> {
+    /// Map key.
+    pub instrument: InstrumentId,
+    /// Map value.
+    pub value: V,
+}
+
+/// `serde(with)` codec for `BTreeMap<InstrumentId, V>` as an entry list;
+/// duplicate instruments are rejected.
+mod instrument_entries {
+    use std::collections::BTreeMap;
+
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use tantra_core::InstrumentId;
+
+    use super::InstrumentEntry;
+
+    #[derive(Serialize)]
+    struct EntryRef<'a, V> {
+        instrument: &'a InstrumentId,
+        value: &'a V,
+    }
+
+    pub(super) fn serialize<S: Serializer, V: Serialize>(
+        map: &BTreeMap<InstrumentId, V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            map.iter()
+                .map(|(instrument, value)| EntryRef { instrument, value }),
+        )
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<InstrumentId, V>, D::Error> {
+        let entries = Vec::<InstrumentEntry<V>>::deserialize(deserializer)?;
+        let mut map = BTreeMap::new();
+        for InstrumentEntry { instrument, value } in entries {
+            if map.contains_key(&instrument) {
+                return Err(D::Error::custom(format!(
+                    "duplicate instrument entry: {instrument:?}"
+                )));
+            }
+            map.insert(instrument, value);
+        }
+        Ok(map)
+    }
+}
+
 /// Classification reference data for one instrument.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -39,10 +96,14 @@ pub struct ProposedExposure {
 #[serde(deny_unknown_fields)]
 pub struct ConcentrationInput {
     /// Held positions: signed current market value per instrument.
+    #[serde(with = "instrument_entries")]
+    #[schemars(with = "Vec<InstrumentEntry<Money>>")]
     pub holdings: BTreeMap<InstrumentId, Money>,
     /// Proposed exposure changes.
     pub proposed: Vec<ProposedExposure>,
     /// Classification reference data per instrument.
+    #[serde(with = "instrument_entries")]
+    #[schemars(with = "Vec<InstrumentEntry<InstrumentClassification>>")]
     pub classifications: BTreeMap<InstrumentId, InstrumentClassification>,
     /// Account equity (holdings + cash), the weight denominator; must be > 0.
     pub total_equity: Money,
@@ -108,8 +169,12 @@ pub struct WeightChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConcentrationReport {
     /// Touched instruments (those in `proposed`).
+    #[serde(with = "instrument_entries")]
+    #[schemars(with = "Vec<InstrumentEntry<WeightChange>>")]
     pub instruments: BTreeMap<InstrumentId, WeightChange>,
     /// Touched underlyings.
+    #[serde(with = "instrument_entries")]
+    #[schemars(with = "Vec<InstrumentEntry<WeightChange>>")]
     pub underlyings: BTreeMap<InstrumentId, WeightChange>,
     /// Touched sectors (only populated when classification present).
     pub sectors: BTreeMap<Sector, WeightChange>,

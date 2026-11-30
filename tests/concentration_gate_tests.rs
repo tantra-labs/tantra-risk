@@ -365,3 +365,43 @@ proptest! {
         prop_assert!(!refused);
     }
 }
+
+/// InstrumentId-keyed maps cross JSON as `[{"instrument": .., "value": ..}]`
+/// entry lists (a struct key is not a JSON object key), so the gate's input
+/// and report round-trip for FFI / REST callers (tantra-ffi plan 0006).
+#[test]
+fn input_and_report_round_trip_through_json() {
+    let (infy, tcs, _, hdfc) = it_book();
+    let classes = vec![
+        (&infy, class(Some("Information Technology"), None)),
+        (&hdfc, class(Some("Financials"), None)),
+    ];
+    let inp = input(
+        &[(&infy, 22_000), (&tcs, 26_000)],
+        vec![prop(&hdfc, 10_000)],
+        classes,
+    );
+    let json = serde_json::to_string(&inp).unwrap();
+    let back: ConcentrationInput = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, inp);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["holdings"][0]["instrument"]["symbol"], "INFY");
+    assert_eq!(v["holdings"][0]["value"]["amount"], "22000");
+
+    let report = evaluate_concentration(&inp, &ConcentrationLimits::default()).unwrap();
+    assert!(!report.instruments.is_empty());
+    let rjson = serde_json::to_string(&report).unwrap();
+    let rback: tantra_risk::ConcentrationReport = serde_json::from_str(&rjson).unwrap();
+    assert_eq!(rback, report);
+}
+
+#[test]
+fn duplicate_instrument_entries_are_rejected() {
+    let infy = id("INFY");
+    let inp = input(&[(&infy, 1_000)], vec![], vec![]);
+    let mut v: serde_json::Value = serde_json::to_value(&inp).unwrap();
+    let entry = v["holdings"][0].clone();
+    v["holdings"].as_array_mut().unwrap().push(entry);
+    let err = serde_json::from_value::<ConcentrationInput>(v).unwrap_err();
+    assert!(err.to_string().contains("duplicate"), "{err}");
+}
