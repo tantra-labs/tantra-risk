@@ -8,7 +8,8 @@ fn test_global_kill_switch() {
     let mut engine = RiskEngine::default();
     engine.register_algo("algo-1");
     let now = Utc::now();
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "INFY").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -38,14 +39,16 @@ fn test_per_algo_halt() {
     engine.register_algo("good-algo");
     let now = Utc::now();
 
-    let req_bad = OrderRequest::new(
+    let req_bad = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
         Quantity::from_u64(5),
         "erratic-algo",
     );
-    let req_good = OrderRequest::new(
+    let req_good = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -80,7 +83,8 @@ fn test_circuit_limits_and_price_bands() {
     engine.set_price_band(inst.clone(), band);
 
     // Within band
-    let req_ok = OrderRequest::new(
+    let req_ok = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("2550.00").unwrap()),
@@ -90,7 +94,8 @@ fn test_circuit_limits_and_price_bands() {
     assert!(engine.check_order(&req_ok, now).is_ok());
 
     // Above upper circuit
-    let req_high = OrderRequest::new(
+    let req_high = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("3050.00").unwrap()),
@@ -103,7 +108,8 @@ fn test_circuit_limits_and_price_bands() {
     ));
 
     // Below lower circuit
-    let req_low = OrderRequest::new(
+    let req_low = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst,
         OrderSide::Sell,
         OrderType::Limit(Price::from_rupees("1950.00").unwrap()),
@@ -121,7 +127,8 @@ fn test_market_circuit_breaker() {
     let mut engine = RiskEngine::default();
     engine.register_algo("algo-index");
     let now = Utc::now();
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "INFY").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -154,7 +161,8 @@ fn test_sebi_algo_id_validation() {
     let now = Utc::now();
 
     // Empty algo_id violates SEBI Retail Algo circular
-    let req_empty_algo = OrderRequest::new(
+    let req_empty_algo = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -165,7 +173,8 @@ fn test_sebi_algo_id_validation() {
     assert!(matches!(res, Err(RiskRefusal::InvalidOrder { .. })));
 
     // Zero quantity violates order rules
-    let req_zero_qty = OrderRequest::new(
+    let req_zero_qty = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -182,7 +191,8 @@ fn test_sebi_algo_not_registered() {
     let now = Utc::now();
 
     // Unregistered algo_id should be rejected
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -210,7 +220,8 @@ fn test_sebi_otr_circuit_breaker() {
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "WIPRO").unwrap();
 
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Market,
@@ -257,7 +268,8 @@ fn test_order_rate_limiter() {
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
     engine.register_algo("algo-rate");
     let now = Utc::now();
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "SBIN").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -285,7 +297,8 @@ fn test_otn_sliding_window() {
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "WIPRO").unwrap();
 
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Market,
@@ -314,7 +327,8 @@ fn test_algo_registry_suspend() {
     engine.suspend_algo("suspended-algo", "SEBI violation");
     let now = Utc::now();
 
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -389,7 +403,8 @@ fn test_scrip_otr_breach() {
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "WIPRO").unwrap();
 
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Market,
@@ -473,7 +488,8 @@ fn test_auto_resume_after_cooldown() {
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
 
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Market,

@@ -268,7 +268,10 @@ impl RiskEngine {
 
     /// Record a trade fill to update OTR and trackers.
     pub fn record_fill(&mut self, fill: &FillReport) {
-        let tracker = self.algo_trackers.entry(fill.algo_id.clone()).or_default();
+        let tracker = self
+            .algo_trackers
+            .entry(fill.algo_id.as_str().to_string())
+            .or_default();
         tracker.record_fill(fill.timestamp);
 
         let scrip_tracker = self
@@ -280,7 +283,7 @@ impl RiskEngine {
         let turnover = fill.price.value() * fill.quantity.value();
         *self
             .cumulative_turnover
-            .entry(fill.algo_id.clone())
+            .entry(fill.algo_id.as_str().to_string())
             .or_insert(Decimal::ZERO) += turnover;
     }
 
@@ -474,14 +477,14 @@ impl RiskEngine {
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         // Enforce structural order validation per SEBI & market rules
-        if order.algo_id.trim().is_empty() {
+        if order.algo_id.as_str().trim().is_empty() {
             let refusal = RiskRefusal::InvalidOrder {
                 error: "algo_id cannot be empty".to_string(),
             };
             self.record_refusal(&refusal);
             let metrics = crate::metrics::global_metrics();
-            metrics.record_order_evaluated(&order.algo_id, false);
-            metrics.record_breach(&order.algo_id, refusal.rule());
+            metrics.record_order_evaluated(order.algo_id.as_str(), false);
+            metrics.record_breach(order.algo_id.as_str(), refusal.rule());
             return Err(refusal);
         }
         if !order.quantity.is_positive() {
@@ -490,14 +493,14 @@ impl RiskEngine {
             };
             self.record_refusal(&refusal);
             let metrics = crate::metrics::global_metrics();
-            metrics.record_order_evaluated(&order.algo_id, false);
-            metrics.record_breach(&order.algo_id, refusal.rule());
+            metrics.record_order_evaluated(order.algo_id.as_str(), false);
+            metrics.record_breach(order.algo_id.as_str(), refusal.rule());
             return Err(refusal);
         }
 
         let price_limit = order.order_type.limit_price();
         self.evaluate_core(
-            &order.algo_id,
+            order.algo_id.as_str(),
             &order.instrument,
             order.side,
             order.quantity,

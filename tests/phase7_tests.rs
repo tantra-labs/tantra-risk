@@ -285,7 +285,8 @@ fn test_opentelemetry_w3c_traceparent_propagation() {
     let span_id = [2u8; 8];
     let trace_ctx = TraceContext::new(trace_id, span_id, TraceContext::SAMPLED);
 
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         OrderSide::Buy,
         OrderType::Limit(Price::try_new(Decimal::from(3500)).unwrap()),

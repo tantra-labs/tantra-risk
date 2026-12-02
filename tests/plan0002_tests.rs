@@ -22,7 +22,8 @@ fn nse(symbol: &str) -> InstrumentId {
 }
 
 fn market_order(inst: InstrumentId, side: OrderSide, algo_id: &str) -> OrderRequest {
-    OrderRequest::new(
+    OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst,
         side,
         OrderType::Market,
@@ -311,7 +312,8 @@ fn price_collar_leaves_limit_orders_untouched() {
     );
 
     // A limit order inside the band passes; the collar only gates market orders.
-    let limit = OrderRequest::new(
+    let limit = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         inst.clone(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("2550.00").unwrap()),

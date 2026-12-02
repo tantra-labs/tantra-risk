@@ -51,7 +51,7 @@ proptest! {
     ) {
         let mut engine = RiskEngine::default();
         engine.register_algo(algo_id.clone());
-        let req = OrderRequest::new(instrument, side, order_type, qty, algo_id);
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, algo_id);
         let now = Utc::now();
 
         // Should never panic - must return Ok or Err
@@ -69,7 +69,7 @@ proptest! {
         qty in arb_quantity(),
     ) {
         let mut engine = RiskEngine::default();
-        let req = OrderRequest::new(instrument, side, order_type, qty, "");
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, "");
         let now = Utc::now();
 
         let result = engine.check_order(&req, now);
@@ -88,7 +88,7 @@ proptest! {
     ) {
         let mut engine = RiskEngine::default();
         engine.register_algo(algo_id.clone());
-        let req = OrderRequest::new(instrument, side, order_type, Quantity::ZERO, algo_id);
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, Quantity::ZERO, algo_id);
         let now = Utc::now();
 
         let result = engine.check_order(&req, now);
@@ -108,7 +108,7 @@ proptest! {
     ) {
         let mut engine = RiskEngine::default();
         // Do NOT register the algo_id
-        let req = OrderRequest::new(instrument, side, order_type, qty, algo_id);
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, algo_id);
         let now = Utc::now();
 
         let result = engine.check_order(&req, now);
@@ -128,7 +128,7 @@ proptest! {
     ) {
         let mut engine = RiskEngine::default();
         engine.register_algo(algo_id.clone());
-        let req = OrderRequest::new(instrument, side, order_type, qty, algo_id);
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, algo_id);
         let now = Utc::now();
 
         let result = engine.check_order(&req, now);
@@ -155,7 +155,7 @@ proptest! {
         engine.set_price_band(instrument.clone(), band);
 
         // Price above band should be rejected
-        let req_high = OrderRequest::new(
+        let req_high = OrderRequest::with_id(uuid::Uuid::from_u128(1),
             instrument.clone(),
             OrderSide::Buy,
             OrderType::Limit(Price::from_rupees("2500.00").unwrap()),
@@ -167,7 +167,7 @@ proptest! {
         prop_assert!(result_high.is_err());
 
         // Price below band should be rejected
-        let req_low = OrderRequest::new(
+        let req_low = OrderRequest::with_id(uuid::Uuid::from_u128(1),
             instrument,
             OrderSide::Sell,
             OrderType::Limit(Price::from_rupees("500.00").unwrap()),
@@ -192,7 +192,7 @@ proptest! {
         engine.register_algo(algo_id.clone());
 
         // Order exceeding freeze limit should be rejected
-        let req_over = OrderRequest::new(
+        let req_over = OrderRequest::with_id(uuid::Uuid::from_u128(1),
             instrument.clone(),
             OrderSide::Buy,
             OrderType::Market,
@@ -204,7 +204,7 @@ proptest! {
         prop_assert!(result_over.is_err());
 
         // Order within freeze limit should pass
-        let req_under = OrderRequest::new(
+        let req_under = OrderRequest::with_id(uuid::Uuid::from_u128(1),
             instrument,
             OrderSide::Buy,
             OrderType::Market,
@@ -234,7 +234,7 @@ proptest! {
         engine.record_realized_loss(Decimal::from(150000)); // ₹1,50,000 > ₹1,00,000
 
         // Any subsequent order should be rejected by global halt
-        let req = OrderRequest::new(instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(10), algo_id);
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(10), algo_id);
         let now = Utc::now();
         let result = engine.check_order(&req, now);
         prop_assert!(result.is_err());
@@ -260,7 +260,7 @@ proptest! {
         let mut engine = RiskEngine::new(limits, otr_config);
         engine.register_algo(algo_id.clone());
 
-        let req = OrderRequest::new(instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(1), algo_id.clone());
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(1), algo_id.clone());
         let now = Utc::now();
 
         // Place 2 orders without fills -> OTR = 2/1 = 2 (below max 5)
@@ -292,7 +292,7 @@ proptest! {
         let resume_at = now + chrono::Duration::minutes(60);
         engine.trigger_market_circuit("NIFTY 50", 10, Some(resume_at), now);
 
-        let req = OrderRequest::new(instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(10), algo_id);
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(10), algo_id);
         let result = engine.check_order(&req, now);
         prop_assert!(result.is_err());
     }
@@ -311,7 +311,7 @@ proptest! {
         let now = Utc::now();
         engine.halt_global("SEBI regulatory query", now);
 
-        let req = OrderRequest::new(instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(10), algo_id);
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(10), algo_id);
         let result = engine.check_order(&req, now);
         prop_assert!(result.is_err());
     }
@@ -333,7 +333,7 @@ proptest! {
         let mut engine_slow = RiskEngine::default();
         engine_slow.register_algo(algo_id.clone());
 
-        let req = OrderRequest::new(instrument, side, order_type, qty, algo_id.clone());
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, algo_id.clone());
         let now = Utc::now();
 
         let result_fast = engine_fast.check_order_fast(
@@ -375,7 +375,7 @@ proptest! {
         // Place 4 orders on same scrip without fills -> OTR = 4/1 = 4 > max 3
         let mut breached = false;
         for _ in 0..5 {
-            let req = OrderRequest::new(
+            let req = OrderRequest::with_id(uuid::Uuid::from_u128(1),
                 instrument.clone(),
                 OrderSide::Buy,
                 OrderType::Market,
@@ -439,7 +439,7 @@ proptest! {
         engine.register_algo(algo_id.clone());
 
         let now = Utc::now();
-        let req = OrderRequest::new(
+        let req = OrderRequest::with_id(uuid::Uuid::from_u128(1),
             instrument,
             OrderSide::Buy,
             OrderType::Market,

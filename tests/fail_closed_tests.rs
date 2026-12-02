@@ -43,7 +43,8 @@ fn both(
     now: DateTime<Utc>,
 ) -> [Result<(), RiskRefusal>; 2] {
     let order_type = limit.map_or(OrderType::Market, OrderType::Limit);
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         i.clone(),
         OrderSide::Buy,
         order_type,
@@ -265,7 +266,8 @@ fn staleness() {
 #[test]
 fn unconfigured_refuses_everything() {
     let i = inst(Exchange::Nse, "INFY");
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         i.clone(),
         OrderSide::Sell,
         OrderType::Limit(p("10.00")),

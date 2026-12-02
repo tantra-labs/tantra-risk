@@ -9,7 +9,8 @@ use tantra_core::{Exchange, InstrumentId, OrderRequest, OrderSide, OrderType, Pr
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 
 fn make_order_request(algo_id: &str, symbol: &str, qty: u64) -> OrderRequest {
-    OrderRequest::new(
+    OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, symbol).unwrap(),
         OrderSide::Buy,
         OrderType::Market,
@@ -101,7 +102,8 @@ fn bench_check_order_with_notional_limit(c: &mut Criterion) {
     };
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
     engine.register_algo("bench-algo");
-    let req = OrderRequest::new(
+    let req = OrderRequest::with_id(
+        uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         OrderSide::Buy,
         OrderType::Limit(Price::from_rupees("3000.00").unwrap()),
