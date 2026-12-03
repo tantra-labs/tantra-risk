@@ -37,12 +37,14 @@ pub mod metrics;
 pub mod options_suitability_gate;
 pub mod otr;
 pub mod refusal;
+pub mod shared;
 pub mod sizing_gate;
+pub mod snapshot;
 pub mod state;
 pub mod tool_hints;
 pub mod trade_plan_gate;
 
-pub use algo_registry::AlgoIdRegistry;
+pub use algo_registry::{AlgoIdRegistry, AlgoRegistrationStatus};
 pub use concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, InstrumentClassification,
     InstrumentEntry, ProposedExposure, WeightChange, evaluate_concentration,
@@ -55,9 +57,11 @@ pub use options_suitability_gate::{
     OptionsRiskProfile, OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
     evaluate_options_suitability,
 };
-pub use otr::{OtrConfig, OtrTracker};
+pub use otr::{DEFAULT_MIN_ORDERS_BEFORE_ENFORCEMENT, OtrConfig, OtrTracker};
 pub use refusal::{ReferenceField, RiskRefusal};
+pub use shared::{POISONED_HALT_REASON, SharedRiskEngine};
 pub use sizing_gate::{SizingRiskRefusal, validate_sizing_request};
+pub use snapshot::{RISK_SNAPSHOT_VERSION, RestoreScope, RiskSnapshot, RiskStatus, SnapshotError};
 pub use state::{AlgoState, GlobalState};
 pub use tool_hints::{McpToolAnnotations, ToolRiskHint, risk_classification};
 pub use trade_plan_gate::{StopProtectionConfig, validate_stop_update, validate_trade_plan};

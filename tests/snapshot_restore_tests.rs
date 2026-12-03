@@ -1,0 +1,158 @@
+use chrono::{DateTime, TimeZone, Utc};
+use rust_decimal::Decimal;
+use tantra_risk::{
+    AlgoRegistrationStatus, OtrConfig, RISK_SNAPSHOT_VERSION, RestoreScope, RiskEngine, RiskLimits,
+    RiskSnapshot, SnapshotError,
+};
+
+fn ts(s: i64) -> DateTime<Utc> {
+    Utc.timestamp_opt(1_700_000_000 + s, 0).unwrap()
+}
+fn engine() -> RiskEngine {
+    RiskEngine::new(RiskLimits::default(), OtrConfig::default())
+}
+
+#[test]
+fn json_round_trip() {
+    let mut e = engine();
+    e.halt_global("kill", ts(1));
+    e.halt_algo("a1", "otr", ts(2));
+    e.register_algo("a2");
+    e.suspend_algo("a2", "x");
+    e.daily_loss = Decimal::new(12345, 2);
+    e.order_history.push_back(ts(3));
+    let snap = e.snapshot(ts(10));
+    let json = serde_json::to_string(&snap).unwrap();
+    let back: RiskSnapshot = serde_json::from_str(&json).unwrap();
+    assert_eq!(snap, back);
+}
+
+#[test]
+fn halted_global_survives_restore() {
+    let mut e = engine();
+    e.halt_global("kill", ts(1));
+    let snap = e.snapshot(ts(2));
+    let mut fresh = engine();
+    fresh
+        .restore_restrictive(&snap, RestoreScope::HaltsOnly)
+        .unwrap();
+    assert!(fresh.global_state.is_halted());
+    assert!(!fresh.status().accepting_orders);
+}
+
+#[test]
+fn merge_never_relaxes() {
+    let active = engine().snapshot(ts(1));
+    let mut cur = engine();
+    cur.halt_global("kill", ts(1));
+    cur.restore_restrictive(&active, RestoreScope::Full)
+        .unwrap();
+    assert!(cur.global_state.is_halted());
+
+    let mut ro = engine();
+    ro.set_reduce_only();
+    let snap = ro.snapshot(ts(2));
+    let mut cur = engine();
+    cur.restore_restrictive(&snap, RestoreScope::HaltsOnly)
+        .unwrap();
+    assert_eq!(cur.global_state, snap.global_state);
+}
+
+#[test]
+fn algo_halt_and_suspension_carried_in_halts_only() {
+    let mut e = engine();
+    e.halt_algo("a1", "otr", ts(1));
+    e.register_algo("a2");
+    e.suspend_algo("a2", "sebi");
+    let snap = e.snapshot(ts(2));
+    let mut fresh = engine();
+    fresh.register_algo("a2");
+    fresh
+        .restore_restrictive(&snap, RestoreScope::HaltsOnly)
+        .unwrap();
+    assert!(fresh.algo_states["a1"].is_halted());
+    assert!(matches!(
+        fresh.algo_registry.status("a2"),
+        AlgoRegistrationStatus::Suspended { .. }
+    ));
+    assert_eq!(fresh.status().halted_algos, vec!["a1", "a2"]);
+}
+
+#[test]
+fn halts_only_skips_counters_full_applies_them() {
+    let mut e = engine();
+    e.daily_loss = Decimal::new(500, 0);
+    e.cumulative_turnover
+        .insert("a".into(), Decimal::new(100, 0));
+    e.cumulative_pnl.insert("a".into(), Decimal::new(-50, 0));
+    e.order_history.push_back(ts(5));
+    let snap = e.snapshot(ts(6));
+
+    let mut h = engine();
+    h.restore_restrictive(&snap, RestoreScope::HaltsOnly)
+        .unwrap();
+    assert_eq!(h.daily_loss, Decimal::ZERO);
+    assert!(h.cumulative_turnover.is_empty());
+    assert!(h.order_history.is_empty());
+
+    let mut f = engine();
+    f.daily_loss = Decimal::new(900, 0);
+    f.cumulative_turnover
+        .insert("a".into(), Decimal::new(300, 0));
+    f.cumulative_pnl.insert("a".into(), Decimal::new(-10, 0));
+    f.order_history.push_back(ts(1));
+    f.restore_restrictive(&snap, RestoreScope::Full).unwrap();
+    assert_eq!(f.daily_loss, Decimal::new(900, 0));
+    assert_eq!(f.cumulative_turnover["a"], Decimal::new(300, 0));
+    assert_eq!(f.cumulative_pnl["a"], Decimal::new(-50, 0));
+    assert_eq!(
+        f.order_history.iter().copied().collect::<Vec<_>>(),
+        vec![ts(1), ts(5)]
+    );
+}
+
+#[test]
+fn wrong_version_rejected_engine_unchanged() {
+    let mut e = engine();
+    e.halt_global("k", ts(1));
+    let mut snap = engine().snapshot(ts(2));
+    snap.version = RISK_SNAPSHOT_VERSION + 1;
+    let before = e.snapshot(ts(3));
+    let err = e
+        .restore_restrictive(&snap, RestoreScope::Full)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        SnapshotError::UnsupportedVersion {
+            found: RISK_SNAPSHOT_VERSION + 1,
+            expected: RISK_SNAPSHOT_VERSION
+        }
+    );
+    assert_eq!(e.snapshot(ts(3)), before);
+}
+
+#[test]
+fn unknown_field_rejected() {
+    let snap = engine().snapshot(ts(1));
+    let mut v = serde_json::to_value(&snap).unwrap();
+    v["bogus"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<RiskSnapshot>(v).is_err());
+}
+
+#[test]
+fn full_restore_keeps_same_instant_orders() {
+    let mut e = engine();
+    for _ in 0..3 {
+        e.order_history.push_back(ts(5));
+    }
+    let mut older = engine();
+    older.order_history.push_back(ts(5));
+    older.order_history.push_back(ts(4));
+    let snap = older.snapshot(ts(6));
+    e.restore_restrictive(&snap, RestoreScope::Full).unwrap();
+    let hist: Vec<_> = e.order_history.iter().copied().collect();
+    assert_eq!(hist, vec![ts(4), ts(5), ts(5), ts(5)]);
+    // Idempotent.
+    e.restore_restrictive(&snap, RestoreScope::Full).unwrap();
+    assert_eq!(e.order_history.len(), 4);
+}

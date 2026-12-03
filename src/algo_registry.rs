@@ -6,10 +6,13 @@
 //! IDs and their active/halted status, and is consulted synchronously during
 //! pre-trade risk evaluation.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Registration status of an algorithm ID.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum AlgoRegistrationStatus {
     /// Algo ID is registered and active; orders may be placed.
     Active,
@@ -99,5 +102,34 @@ impl AlgoIdRegistry {
     /// Returns all registered algo IDs.
     pub fn registered_ids(&self) -> Vec<String> {
         self.registry.keys().cloned().collect()
+    }
+
+    /// All entries, sorted by algo id (deterministic).
+    pub fn entries(&self) -> Vec<(String, AlgoRegistrationStatus)> {
+        let mut v: Vec<_> = self
+            .registry
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    /// Status of an algo id (`NotRegistered` if absent).
+    pub fn status(&self, algo_id: &str) -> AlgoRegistrationStatus {
+        self.registry
+            .get(algo_id)
+            .cloned()
+            .unwrap_or(AlgoRegistrationStatus::NotRegistered)
+    }
+
+    /// Set an algo id's status; `NotRegistered` removes the entry.
+    pub fn set_status(&mut self, algo_id: impl Into<String>, status: AlgoRegistrationStatus) {
+        let id = algo_id.into();
+        if status == AlgoRegistrationStatus::NotRegistered {
+            self.registry.remove(&id);
+        } else {
+            self.registry.insert(id, status);
+        }
     }
 }

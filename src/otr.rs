@@ -14,6 +14,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+/// Default grace period (orders) before OTR limits are strictly enforced.
+///
+/// The single source for every OTR grace threshold in the workspace.
+pub const DEFAULT_MIN_ORDERS_BEFORE_ENFORCEMENT: u64 = 20;
+
 /// Configuration for OTR enforcement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OtrConfig {
@@ -41,7 +46,7 @@ impl Default for OtrConfig {
             // Default 50:1 ratio
             max_otr: Decimal::from(50),
             // Grace period of first 20 orders before hard clamping
-            min_orders_before_enforcement: 20,
+            min_orders_before_enforcement: DEFAULT_MIN_ORDERS_BEFORE_ENFORCEMENT,
             // Soft warning at 80% of the max ratio
             warning_threshold: Decimal::from(40),
             // 1 minute window
@@ -75,7 +80,7 @@ pub enum OrderEventKind {
 }
 
 /// Statistics and real-time state for an algorithm's OTR.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 pub struct OtrTracker {
     /// Total new orders placed by this algo (cumulative).
     pub orders_placed: u64,
