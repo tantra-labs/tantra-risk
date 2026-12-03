@@ -60,8 +60,11 @@ Position-accurate reduce-only is enforced **before** the risk gate by the runtim
 `reduces_position(position, side, quantity)` — an order reduces only if it is opposite-direction
 and within the held size. The contract is summarized in the workspace ADR
 [`docs/design/0002-reduce-only-contract.md`](../../../docs/design/0002-reduce-only-contract.md).
-A future position-aware mode inside `tantra-risk` itself would require a position port into the
-pure gate — deliberately out of scope for plan 0002.
+When that layer has confirmed a reduction, it calls `RiskEngine::check_order_reducing` (root ADR
+0008): the caller's attestation lifts only the side rule above (so a short-covering Buy passes under
+`ReduceOnly`); halts, circuit, registry, OTR, reference data, notional and daily loss still apply.
+A position-aware mode inside `tantra-risk` itself (a position port into the pure gate) remains out
+of scope.
 
 ## 5. Verification
 

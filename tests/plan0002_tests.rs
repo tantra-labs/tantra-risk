@@ -587,3 +587,46 @@ fn window_otr_1min_honors_configured_window() {
     let t15 = base + chrono::Duration::seconds(15);
     assert_eq!(tracker.window_otr_1min(t15, &config), Decimal::ZERO);
 }
+
+// Root ADR 0008: a caller with its own position book (REST `state_refusal`) attests that an
+// order only reduces a held position; the shared gate then admits a short-covering Buy under
+// reduce-only, while every other rule (halts, registry, OTR) still applies.
+#[test]
+fn reduce_only_admits_attested_reducing_buy() {
+    let mut engine = RiskEngine::default();
+    engine.register_algo("algo-1");
+    let now = Utc::now();
+    let inst = nse("INFY");
+    engine.set_reduce_only();
+
+    let cover = market_order(inst.clone(), OrderSide::Buy, "algo-1");
+    assert!(matches!(
+        engine.check_order(&cover, now),
+        Err(RiskRefusal::ReduceOnlyViolation { .. })
+    ));
+    assert!(engine.check_order_reducing(&cover, now).is_ok());
+
+    // Attestation does not lift a global halt or the algo registry.
+    let unregistered = market_order(inst.clone(), OrderSide::Buy, "algo-unregistered");
+    assert!(engine.check_order_reducing(&unregistered, now).is_err());
+    engine.halt_global("kill", now);
+    assert!(matches!(
+        engine.check_order_reducing(&cover, now),
+        Err(RiskRefusal::GlobalHalted { .. })
+    ));
+}
+
+#[test]
+fn attested_reducing_order_matches_check_order_when_active() {
+    let mut a = RiskEngine::default();
+    let mut b = RiskEngine::default();
+    a.register_algo("algo-1");
+    b.register_algo("algo-1");
+    let now = Utc::now();
+    let order = market_order(nse("INFY"), OrderSide::Buy, "algo-1");
+    assert_eq!(
+        a.check_order(&order, now).is_ok(),
+        b.check_order_reducing(&order, now).is_ok()
+    );
+    assert_eq!(a.otr_for_algo("algo-1"), b.otr_for_algo("algo-1"));
+}

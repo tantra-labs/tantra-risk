@@ -75,6 +75,9 @@ pub struct RiskEngine {
 enum GateOp {
     /// New order placement on the given side.
     Place(OrderSide),
+    /// New placement the caller attests only reduces a held position (root ADR 0008):
+    /// admitted under reduce-only regardless of side.
+    PlaceReducing,
     /// Modification of a resting order.
     Modify,
 }
@@ -399,7 +402,7 @@ impl RiskEngine {
                         return Err(r);
                     }
                 };
-                self.evaluate_core(algo_id, &inst, *side, *qty, *price_limit, now, None)
+                self.evaluate_core(algo_id, &inst, *side, *qty, *price_limit, now, None, false)
             }
             Decision::Hold { .. } => Ok(()),
             // Cancels are always allowed, including under global halt, reduce-only,
@@ -476,6 +479,31 @@ impl RiskEngine {
         order: &OrderRequest,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        self.check_order_attested(order, now, false)
+    }
+
+    /// [`Self::check_order`] for an order the caller has verified, against its own
+    /// position book, only reduces a held position (e.g. a Buy covering a short).
+    ///
+    /// Under `GlobalState::ReduceOnly` the position-free side rule is lifted for this
+    /// order; every other rule (global halt, circuit, algo halt/registry, OTR, reference
+    /// data, notional, daily loss) still applies, and OTR/rate accounting is identical.
+    /// This is the position-aware layer of root ADR 0002 feeding the shared gate (root
+    /// ADR 0008); only callers holding real position state may use it.
+    pub fn check_order_reducing(
+        &mut self,
+        order: &OrderRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        self.check_order_attested(order, now, true)
+    }
+
+    fn check_order_attested(
+        &mut self,
+        order: &OrderRequest,
+        now: DateTime<Utc>,
+        reduces_position: bool,
+    ) -> Result<(), RiskRefusal> {
         // Enforce structural order validation per SEBI & market rules
         if order.algo_id.as_str().trim().is_empty() {
             let refusal = RiskRefusal::InvalidOrder {
@@ -507,6 +535,7 @@ impl RiskEngine {
             price_limit,
             now,
             order.trace_context.as_ref(),
+            reduces_position,
         )
     }
 
@@ -522,6 +551,7 @@ impl RiskEngine {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
         trace_context: Option<&TraceContext>,
+        reduces_position: bool,
     ) -> Result<(), RiskRefusal> {
         let start_time = std::time::Instant::now();
 
@@ -550,8 +580,15 @@ impl RiskEngine {
         );
         let _enter = span.enter();
 
-        let result =
-            self.evaluate_core_checks(algo_id, instrument, side, quantity, limit_price, now);
+        let result = self.evaluate_core_checks(
+            algo_id,
+            instrument,
+            side,
+            quantity,
+            limit_price,
+            now,
+            reduces_position,
+        );
 
         let duration_secs = start_time.elapsed().as_secs_f64();
         let metrics = crate::metrics::global_metrics();
@@ -778,6 +815,7 @@ impl RiskEngine {
     }
 
     /// Internal evaluation checks for evaluate_core.
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_core_checks(
         &mut self,
         algo_id: &str,
@@ -786,8 +824,13 @@ impl RiskEngine {
         quantity: Quantity,
         limit_price: Option<Price>,
         now: DateTime<Utc>,
+        reduces_position: bool,
     ) -> Result<(), RiskRefusal> {
-        let op = GateOp::Place(side);
+        let op = if reduces_position {
+            GateOp::PlaceReducing
+        } else {
+            GateOp::Place(side)
+        };
         // 1-2.5. Kill-switch, reduce-only, market circuit, algo halt, algo registry.
         self.check_gate_state(algo_id, op, now)?;
 
@@ -865,7 +908,7 @@ impl RiskEngine {
                 GateOp::Place(OrderSide::Buy) => {
                     Some("platform is reduce-only; BUY (order-opening) orders are not permitted")
                 }
-                GateOp::Place(OrderSide::Sell) => None,
+                GateOp::Place(OrderSide::Sell) | GateOp::PlaceReducing => None,
                 GateOp::Modify => Some(
                     "platform is reduce-only; order modifications are not permitted \
                      (risk reduction cannot be verified without order state)",
@@ -959,7 +1002,7 @@ impl RiskEngine {
 
         // Record this order placement before checking OTR
         match op {
-            GateOp::Place(_) => tracker.record_order_placement(now),
+            GateOp::Place(_) | GateOp::PlaceReducing => tracker.record_order_placement(now),
             GateOp::Modify => tracker.record_order_modification(now),
         }
 
@@ -1001,7 +1044,7 @@ impl RiskEngine {
 
         // Record this order placement before checking scrip OTR
         match op {
-            GateOp::Place(_) => scrip_tracker.record_order_placement(now),
+            GateOp::Place(_) | GateOp::PlaceReducing => scrip_tracker.record_order_placement(now),
             GateOp::Modify => scrip_tracker.record_order_modification(now),
         }
 
