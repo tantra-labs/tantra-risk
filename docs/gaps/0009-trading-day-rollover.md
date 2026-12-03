@@ -13,7 +13,7 @@
 
 ## Why
 
-The engine carries yesterday's loss into today (immediate global halt at open) or, if recreated each day, loses halts on restart (see [0010](0010-shared-risk-state-and-kill-switch.md)). One strategy's loss halts every strategy and account. The trading day for Indian markets is IST, not UTC; a UTC boundary would roll over mid-session.
+The engine carries yesterday's loss into today (immediate global halt at open) or, if recreated each day, loses halts on restart (see 0010 (closed)). One strategy's loss halts every strategy and account. The trading day for Indian markets is IST, not UTC; a UTC boundary would roll over mid-session.
 
 ## How to close it
 

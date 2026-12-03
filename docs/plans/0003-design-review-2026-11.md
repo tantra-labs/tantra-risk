@@ -21,7 +21,7 @@ Non-goals: merging the two check pipelines and the typed `Result<_, String>` reg
 | 0007 (closed `3408d9d`) | `ModifyOrder` bypasses halts, registry and circuit checks | design-flaw | high |
 | [0008](../gaps/0008-bounded-rate-windows.md) | Unbounded `order_history`; O(n) OTR window scans | design-flaw | high |
 | [0009](../gaps/0009-trading-day-rollover.md) | No trading-day rollover; sticky global daily-loss halt | design-flaw | high |
-| [0010](../gaps/0010-shared-risk-state-and-kill-switch.md) | Per-process, multiplied risk state; no persistence | deployment | high |
+| 0010 (closed) | Per-process, multiplied risk state; no persistence | deployment | high |
 | [0011](../gaps/0011-encapsulated-state-and-operator-audit.md) | `pub` mutable state; unaudited resume | design-flaw | medium |
 | [0012](../gaps/0012-decision-exchange-and-algo-id-typing.md) | Hardcoded `Exchange::Nse`; stringly-typed algo ids | design-flaw | medium |
 | [0013](../gaps/0013-metrics-label-cardinality.md) | Unbounded Prometheus label cardinality | design-flaw | medium |
