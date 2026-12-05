@@ -23,6 +23,7 @@ as gaps. Every gap below was verified against `src/` on the filing date (2026-11
 | [0013](0013-metrics-label-cardinality.md) | Unbounded Prometheus label cardinality from `algo_id` / scrip | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
 | [0014](0014-otr-accounting-order.md) | Refused orders inflate OTR; scrip breach halts whole algo; slice ceil bug | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
 | [0015](0015-latency-sla-ci-gate.md) | Latency SLA and allocation claim not verified in CI | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
+| [0016](0016-freeze-limits-string-key-serde.md) | `freeze_limits` cannot be set from a config dict / JSON (no string-key serde) | Medium | open | - |
 
 ## Closed Gaps
 
