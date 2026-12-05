@@ -694,29 +694,35 @@ impl RiskEngine {
     ) -> Result<(), RiskRefusal> {
         let start_time = std::time::Instant::now();
 
-        // Propagate W3C distributed trace context
-        let traceparent = trace_context
-            .map(|t| t.to_traceparent())
-            .unwrap_or_default();
-        let trace_id_hex = trace_context
-            .map(|t| format!("{:032x}", u128::from_be_bytes(t.trace_id)))
-            .unwrap_or_default();
-        let span_id_hex = trace_context
-            .map(|t| format!("{:016x}", u64::from_be_bytes(t.span_id)))
-            .unwrap_or_default();
-
-        let span = tracing::info_span!(
-            "risk_eval_core",
-            otel.name = "risk_eval_core",
-            otel.kind = "internal",
-            algo_id = %algo_id,
-            instrument = %instrument,
-            side = ?side,
-            quantity = %quantity,
-            w3c.traceparent = %traceparent,
-            trace_id = %trace_id_hex,
-            span_id = %span_id_hex,
-        );
+        // Span creation and trace-id string building only when an INFO
+        // subscriber is interested (gap 0015 item 3): no per-call allocation
+        // otherwise.
+        let span = if tracing::enabled!(tracing::Level::INFO) {
+            // Propagate W3C distributed trace context
+            let traceparent = trace_context
+                .map(|t| t.to_traceparent())
+                .unwrap_or_default();
+            let trace_id_hex = trace_context
+                .map(|t| format!("{:032x}", u128::from_be_bytes(t.trace_id)))
+                .unwrap_or_default();
+            let span_id_hex = trace_context
+                .map(|t| format!("{:016x}", u64::from_be_bytes(t.span_id)))
+                .unwrap_or_default();
+            tracing::info_span!(
+                "risk_eval_core",
+                otel.name = "risk_eval_core",
+                otel.kind = "internal",
+                algo_id = %algo_id,
+                instrument = %instrument,
+                side = ?side,
+                quantity = %quantity,
+                w3c.traceparent = %traceparent,
+                trace_id = %trace_id_hex,
+                span_id = %span_id_hex,
+            )
+        } else {
+            tracing::Span::none()
+        };
         let _enter = span.enter();
 
         let result = self.evaluate_core_checks(

@@ -1,0 +1,60 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --profile prod -- -D warnings
+      - run: cargo test --profile prod
+      # Gap 0015: `prometheus` and `Instant` block a clean wasm32 build today;
+      # informational only until the gap is closed.
+      - name: wasm32 check (gap 0015, non-blocking)
+        continue-on-error: true
+        run: cargo check --target wasm32-unknown-unknown --lib --profile prod
+
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install critcmp --locked
+      - name: Restore main baseline
+        id: baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: target/criterion
+          key: criterion-main-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: criterion-main-${{ runner.os }}-
+      - name: Bench (save PR baseline)
+        run: cargo bench --profile prod -- --save-baseline pr
+      - name: Compare against main (10% regression gate)
+        if: steps.baseline.outputs.cache-matched-key != ''
+        run: critcmp main pr --threshold 10
+      - name: First run, no main baseline yet
+        if: steps.baseline.outputs.cache-matched-key == ''
+        run: echo "No cached main baseline; saving only."
+      - name: Save baseline on main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          cargo bench --profile prod -- --save-baseline main
+      - name: Persist main baseline
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: target/criterion
+          key: criterion-main-${{ runner.os }}-${{ github.run_id }}

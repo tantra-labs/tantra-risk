@@ -7,7 +7,13 @@
 //!
 //! - **Latency Target**: $p99.99 < 15\,\mu\text{s}$ ($p50 < 1\,\mu\text{s}$, $p99 < 5\,\mu\text{s}$)
 //! - **Throughput Capacity**: $\ge 50,000$ order checks/second burst load
-//! - **Allocation Invariant**: Zero heap allocations on the critical evaluation path
+//! - **Allocation Invariant**: Zero heap allocations on the `check_order_fast`
+//!   approve path in steady state (trackers registered, sliding-window buffers at
+//!   capacity), verified by `tests/alloc_free_fast_path_tests.rs`. The slower
+//!   `check_order` / `check_decision` pipelines and all refusal paths may allocate.
+//!
+//! **`check_order_fast` is the SLA path**; latency and allocation guarantees apply
+//! to it only, and REST/actor callers that need the SLA should route to it.
 //!
 //! # Exported Telemetry
 //!

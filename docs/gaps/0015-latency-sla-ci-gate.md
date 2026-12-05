@@ -18,11 +18,13 @@ The headline contract of the crate is unenforced: any change (including those pr
 
 ## How to close it
 
-1. Add a CI job running `cargo bench -- --save-baseline` with a compare gate (`critcmp`) and a fail threshold; benches must advance `now` (see [0008](0008-bounded-rate-windows.md)).
-2. Add a counting-allocator (`dhat`) test in `tests/` asserting zero allocations on the `check_order_fast` approve path.
-3. Move tracing span creation behind `tracing::enabled!` and avoid per-call `String` building on the approve path.
-4. Document that `check_order_fast` is the SLA path and route REST and actors to it.
-5. Add the wasm32 target check to the job.
+1. DONE (unverified until pushed): `.github/workflows/ci.yml` runs fmt, clippy `-D warnings`, tests, and `cargo bench -- --save-baseline pr` with a `critcmp main pr --threshold 10` gate (main baseline cached).
+2. DONE: `tests/alloc_free_fast_path_tests.rs` (counting `#[global_allocator]`, no dhat) asserts zero allocations over 1000 steady-state `check_order_fast` approve calls. Before the test used steady state, 12 allocations were observed: amortised `VecDeque` growth of the two OTR event buffers (algo + scrip) when events accumulate within the window; not a per-call allocation.
+3. DONE: `evaluate_core` span and trace-id/traceparent strings are built only when `tracing::enabled!(INFO)`.
+4. DONE: `src/metrics.rs` docs corrected; `check_order_fast` documented as the SLA path. Remaining: route REST and actors to it (other repos).
+5. PARTIAL: wasm32 `cargo check` step added with `continue-on-error`; a clean wasm build is still open (`prometheus` / `Instant`).
+
+**Remaining**: CI enforcement actually running (pushed and green), clean wasm32 build, and a recorded measured p99.99 number.
 
 **Verification**: the CI job itself (fmt, clippy `-D warnings`, `make check`, targeted tests with `--profile prod`, bench compare gate, wasm32 check); `tests/alloc_free_fast_path_tests.rs`.
 
