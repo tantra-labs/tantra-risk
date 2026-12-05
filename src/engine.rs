@@ -73,6 +73,8 @@ pub struct RiskEngine {
     pub algo_halt_causes: HashMap<String, HaltCause>,
     /// Stop-protection configuration for trade-plan validation
     pub stop_protection: StopProtectionConfig,
+    /// Optional audit observer (`None` by default; one branch on the hot path).
+    observer: Option<std::sync::Arc<dyn crate::audit::RiskObserver>>,
 }
 
 /// Fail-closed engine with default (empty) limits; not for live use. Build live
@@ -112,6 +114,7 @@ impl Default for RiskEngine {
             global_halt_cause: None,
             algo_halt_causes: HashMap::new(),
             stop_protection: StopProtectionConfig::default(),
+            observer: None,
         }
     }
 }
@@ -139,6 +142,7 @@ impl RiskEngine {
             global_halt_cause: None,
             algo_halt_causes: HashMap::new(),
             stop_protection: StopProtectionConfig::default(),
+            observer: None,
         }
     }
 
@@ -182,6 +186,8 @@ impl RiskEngine {
     }
 
     /// Resume platform trading from global halt.
+    ///
+    /// Unaudited (deprecated in spirit): prefer [`Self::resume_global_by`], which records who/when.
     pub fn resume_global(&mut self) {
         tracing::info!("Resuming global platform trading");
         self.global_state = GlobalState::Active;
@@ -254,6 +260,8 @@ impl RiskEngine {
     }
 
     /// Resume an individual algorithm.
+    ///
+    /// Unaudited (deprecated in spirit): prefer [`Self::resume_algo_by`], which records who/when.
     pub fn resume_algo(&mut self, algo_id: &str) {
         tracing::info!("Resumed algo '{}'", algo_id);
         self.algo_states
@@ -262,6 +270,8 @@ impl RiskEngine {
     }
 
     /// Resume only halts caused by a limit breach; operator halts are kept.
+    ///
+    /// Unaudited (deprecated in spirit): prefer [`Self::resume_limit_halts_by`], which records who/when.
     pub fn resume_limit_halts(&mut self) {
         if self.global_halt_cause == Some(HaltCause::LimitBreach) {
             self.resume_global();
@@ -300,23 +310,254 @@ impl RiskEngine {
     }
 
     /// Register a new algo ID with the SEBI registry.
+    ///
+    /// Unaudited (deprecated in spirit): prefer [`Self::register_algo_by`], which records who/when.
     pub fn register_algo(&mut self, algo_id: impl Into<String>) {
         self.algo_registry.register(algo_id);
     }
 
     /// Suspend a registered algo ID.
+    ///
+    /// Unaudited (deprecated in spirit): prefer [`Self::suspend_algo_by`], which records who/when.
     pub fn suspend_algo(&mut self, algo_id: &str, reason: impl Into<String>) {
         self.algo_registry.suspend(algo_id, reason);
     }
 
     /// Reactivate a suspended algo ID.
+    ///
+    /// Unaudited (deprecated in spirit): prefer [`Self::reactivate_algo_by`], which records who/when.
     pub fn reactivate_algo(&mut self, algo_id: &str) {
         self.algo_registry.reactivate(algo_id);
     }
 
     /// Unregister an algo ID from the SEBI registry.
+    ///
+    /// Unaudited (deprecated in spirit): prefer [`Self::unregister_algo_by`], which records who/when.
     pub fn unregister_algo(&mut self, algo_id: &str) {
         self.algo_registry.unregister(algo_id);
+    }
+
+    // ---- audit: observer, read accessors, `_by` operator-attributed methods (gap 0011) ----
+
+    /// Install an audit observer (state-change events only; see gap 0011).
+    pub fn with_observer(mut self, o: std::sync::Arc<dyn crate::audit::RiskObserver>) -> Self {
+        self.observer = Some(o);
+        self
+    }
+
+    fn emit(&self, c: &crate::audit::StateChange) {
+        if let Some(o) = &self.observer {
+            o.on_state_change(c);
+        }
+    }
+
+    fn global_label(s: &GlobalState) -> String {
+        match s {
+            GlobalState::Active => "active".to_string(),
+            GlobalState::ReduceOnly => "reduce_only".to_string(),
+            GlobalState::Halted { reason, .. } => format!("halted: {reason}"),
+        }
+    }
+
+    fn algo_label(s: Option<&AlgoState>) -> String {
+        match s {
+            None => "unset".to_string(),
+            Some(AlgoState::Active) => "active".to_string(),
+            Some(other) => format!("{other:?}"),
+        }
+    }
+
+    fn registry_label(s: &crate::algo_registry::AlgoRegistrationStatus) -> String {
+        use crate::algo_registry::AlgoRegistrationStatus as S;
+        match s {
+            S::Active => "active".to_string(),
+            S::Suspended { reason } => format!("suspended: {reason}"),
+            S::NotRegistered => "not_registered".to_string(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn audited(
+        &self,
+        now: DateTime<Utc>,
+        operator: &crate::audit::OperatorId,
+        scope: crate::audit::StateScope,
+        from: String,
+        to: String,
+        reason: &str,
+    ) -> crate::audit::StateChange {
+        let c = crate::audit::StateChange {
+            at: now,
+            operator: Some(operator.clone()),
+            scope,
+            from,
+            to,
+            reason: reason.to_string(),
+        };
+        self.emit(&c);
+        c
+    }
+
+    /// Current global trading state.
+    pub fn global_state(&self) -> &GlobalState {
+        &self.global_state
+    }
+
+    /// State of one algo, if any has been set.
+    pub fn algo_state(&self, algo_id: &str) -> Option<&AlgoState> {
+        self.algo_states.get(algo_id)
+    }
+
+    /// Configured hard limits.
+    pub fn limits(&self) -> &RiskLimits {
+        &self.limits
+    }
+
+    /// Cumulative daily realized loss (INR, positive).
+    pub fn daily_loss(&self) -> Decimal {
+        self.daily_loss
+    }
+
+    /// Number of timestamps held for order-rate limiting.
+    pub fn order_history_len(&self) -> usize {
+        self.order_history.len()
+    }
+
+    /// Refusal counters by rule name.
+    pub fn refusal_counts(&self) -> &HashMap<String, u64> {
+        &self.refusal_counts
+    }
+
+    /// Audited [`Self::resume_global`].
+    pub fn resume_global_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let from = Self::global_label(&self.global_state);
+        self.resume_global();
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Global,
+            from,
+            "active".to_string(),
+            "resume_global",
+        )
+    }
+
+    /// Audited [`Self::resume_algo`].
+    pub fn resume_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let from = Self::algo_label(self.algo_states.get(algo_id));
+        self.resume_algo(algo_id);
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Algo(algo_id.to_string()),
+            from,
+            "active".to_string(),
+            "resume_algo",
+        )
+    }
+
+    /// Audited [`Self::resume_limit_halts`]; one change per halt cleared. This is
+    /// the privileged path for breach halts.
+    pub fn resume_limit_halts_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        now: DateTime<Utc>,
+    ) -> Vec<crate::audit::StateChange> {
+        let mut out = Vec::new();
+        if self.global_halt_cause == Some(HaltCause::LimitBreach) {
+            out.push(self.resume_global_by(operator, now));
+        }
+        let mut ids: Vec<String> = self
+            .algo_halt_causes
+            .iter()
+            .filter(|(_, c)| **c == HaltCause::LimitBreach)
+            .map(|(k, _)| k.clone())
+            .collect();
+        ids.sort();
+        for id in ids {
+            out.push(self.resume_algo_by(operator, &id, now));
+        }
+        out
+    }
+
+    fn registry_change(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+        reason: &str,
+        apply: impl FnOnce(&mut AlgoIdRegistry),
+    ) -> crate::audit::StateChange {
+        let from = Self::registry_label(&self.algo_registry.status(algo_id));
+        apply(&mut self.algo_registry);
+        let to = Self::registry_label(&self.algo_registry.status(algo_id));
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Registry(algo_id.to_string()),
+            from,
+            to,
+            reason,
+        )
+    }
+
+    /// Audited [`Self::register_algo`].
+    pub fn register_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        self.registry_change(operator, algo_id, now, "register_algo", |r| {
+            r.register(algo_id)
+        })
+    }
+
+    /// Audited [`Self::suspend_algo`].
+    pub fn suspend_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        reason: impl Into<String>,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let reason = reason.into();
+        self.registry_change(operator, algo_id, now, "suspend_algo", |r| {
+            r.suspend(algo_id, reason)
+        })
+    }
+
+    /// Audited [`Self::reactivate_algo`].
+    pub fn reactivate_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        self.registry_change(operator, algo_id, now, "reactivate_algo", |r| {
+            r.reactivate(algo_id)
+        })
+    }
+
+    /// Audited [`Self::unregister_algo`].
+    pub fn unregister_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        self.registry_change(operator, algo_id, now, "unregister_algo", |r| {
+            r.unregister(algo_id)
+        })
     }
 
     /// Check if an algo ID is registered and active.
@@ -380,17 +621,12 @@ impl RiskEngine {
 
     /// Record a trade fill to update OTR and trackers.
     pub fn record_fill(&mut self, fill: &FillReport) {
-        let tracker = self
-            .algo_trackers
-            .entry(fill.algo_id.as_str().to_string())
-            .or_default();
-        tracker.record_fill(fill.timestamp);
-
-        let scrip_tracker = self
-            .scrip_trackers
-            .entry(fill.instrument.clone())
-            .or_default();
-        scrip_tracker.record_fill(fill.timestamp);
+        if let Some(tracker) = self.capped_algo_tracker(fill.algo_id.as_str()) {
+            tracker.record_fill(fill.timestamp);
+        }
+        if let Some(scrip_tracker) = self.capped_scrip_tracker(&fill.instrument) {
+            scrip_tracker.record_fill(fill.timestamp);
+        }
 
         let turnover = fill.price.value() * fill.quantity.value();
         *self
@@ -401,8 +637,9 @@ impl RiskEngine {
 
     /// Record an order cancellation or modification.
     pub fn record_cancellation(&mut self, algo_id: &str, ts: DateTime<Utc>) {
-        let tracker = self.algo_trackers.entry(algo_id.to_string()).or_default();
-        tracker.record_order_mod_or_cancel(ts);
+        if let Some(tracker) = self.capped_algo_tracker(algo_id) {
+            tracker.record_order_mod_or_cancel(ts);
+        }
     }
 
     /// Record an order cancellation or modification with instrument.
@@ -413,8 +650,36 @@ impl RiskEngine {
         ts: DateTime<Utc>,
     ) {
         self.record_cancellation(algo_id, ts);
-        let scrip_tracker = self.scrip_trackers.entry(instrument.clone()).or_default();
-        scrip_tracker.record_order_mod_or_cancel(ts);
+        if let Some(scrip_tracker) = self.capped_scrip_tracker(instrument) {
+            scrip_tracker.record_order_mod_or_cancel(ts);
+        }
+    }
+
+    /// Existing or newly created algo tracker; `None` (with a warning) when a new
+    /// one would exceed the map cap. Recording cannot refuse, so it is dropped.
+    fn capped_algo_tracker(&mut self, algo_id: &str) -> Option<&mut OtrTracker> {
+        let max = self
+            .limits
+            .max_tracked_algos
+            .unwrap_or(crate::limits::DEFAULT_MAX_TRACKED_ALGOS) as usize;
+        if !self.algo_trackers.contains_key(algo_id) && self.algo_trackers.len() >= max {
+            tracing::warn!(max, "algo tracker cap reached; dropping record");
+            return None;
+        }
+        Some(self.algo_trackers.entry(algo_id.to_string()).or_default())
+    }
+
+    /// Scrip counterpart of [`Self::capped_algo_tracker`].
+    fn capped_scrip_tracker(&mut self, instrument: &InstrumentId) -> Option<&mut OtrTracker> {
+        let max = self
+            .limits
+            .max_tracked_scrips
+            .unwrap_or(crate::limits::DEFAULT_MAX_TRACKED_SCRIPS) as usize;
+        if !self.scrip_trackers.contains_key(instrument) && self.scrip_trackers.len() >= max {
+            tracing::warn!(max, "scrip tracker cap reached; dropping record");
+            return None;
+        }
+        Some(self.scrip_trackers.entry(instrument.clone()).or_default())
     }
 
     /// IST (UTC+05:30) calendar date for `now`.
@@ -1780,5 +2045,95 @@ impl RiskEngine {
             self.record_refusal(refusal);
         }
         outcome
+    }
+}
+
+impl crate::audit::RiskGate for RiskEngine {
+    fn check_order(&mut self, order: &OrderRequest, now: DateTime<Utc>) -> Result<(), RiskRefusal> {
+        RiskEngine::check_order(self, order, now)
+    }
+
+    fn check_order_fast(
+        &mut self,
+        algo_id: &str,
+        instrument: &InstrumentId,
+        side: OrderSide,
+        quantity: Quantity,
+        limit_price: Option<Price>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        RiskEngine::check_order_fast(self, algo_id, instrument, side, quantity, limit_price, now)
+    }
+
+    fn check_decision(
+        &mut self,
+        decision: &Decision,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        RiskEngine::check_decision(self, decision, now)
+    }
+}
+
+impl crate::audit::RiskControl for RiskEngine {
+    fn resume_global_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        RiskEngine::resume_global_by(self, operator, now)
+    }
+
+    fn resume_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        RiskEngine::resume_algo_by(self, operator, algo_id, now)
+    }
+
+    fn resume_limit_halts_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        now: DateTime<Utc>,
+    ) -> Vec<crate::audit::StateChange> {
+        RiskEngine::resume_limit_halts_by(self, operator, now)
+    }
+
+    fn register_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        RiskEngine::register_algo_by(self, operator, algo_id, now)
+    }
+
+    fn suspend_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        RiskEngine::suspend_algo_by(self, operator, algo_id, reason, now)
+    }
+
+    fn reactivate_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        RiskEngine::reactivate_algo_by(self, operator, algo_id, now)
+    }
+
+    fn unregister_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        RiskEngine::unregister_algo_by(self, operator, algo_id, now)
     }
 }

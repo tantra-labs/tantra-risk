@@ -29,6 +29,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod algo_registry;
+pub mod audit;
 pub mod concentration_gate;
 pub mod engine;
 pub mod error;
@@ -45,6 +46,7 @@ pub mod tool_hints;
 pub mod trade_plan_gate;
 
 pub use algo_registry::{AlgoIdRegistry, AlgoRegistrationStatus};
+pub use audit::{OperatorId, RiskControl, RiskGate, RiskObserver, StateChange, StateScope};
 pub use concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, InstrumentClassification,
     InstrumentEntry, ProposedExposure, WeightChange, evaluate_concentration,

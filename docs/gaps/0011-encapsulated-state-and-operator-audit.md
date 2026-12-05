@@ -27,6 +27,20 @@ Any holder of `&mut RiskEngine` (including strategy-adjacent code such as `tantr
 
 **Verification**: negative tests in `tests/` (strategy-facing handle cannot resume; resume without operator is a compile error); golden JSON vectors for verdict and `StateChange` records; `cargo clippy --all-targets -- -D warnings`, `cargo test -p tantra-risk --profile prod`.
 
+## Progress (additive part landed; status stays open)
+
+**Done** (`src/audit.rs`, `src/engine.rs`, `tests/audit_and_gate_tests.rs`):
+- Item 1 (partial): read accessors `global_state()`, `algo_state()`, `limits()`, `daily_loss()`, `order_history_len()`, `refusal_counts()`. Fields remain `pub`.
+- Item 2 (additive): `OperatorId`, `StateChange`, `StateScope`; `resume_global_by`, `resume_algo_by`, `resume_limit_halts_by`, `register_algo_by`, `suspend_algo_by`, `reactivate_algo_by`, `unregister_algo_by`, each `(operator, ..., now) -> StateChange`. Unaudited originals kept and documented as deprecated in spirit.
+- Item 3: `RiskGate` (check_order / check_order_fast / check_decision) and `RiskControl: RiskGate`, both implemented for `RiskEngine`, object-safe.
+- Item 5 (partial): `RiskObserver` + `RiskEngine::with_observer`. Wired: `on_state_change` for every `*_by` method only (not for unaudited methods or `halt_*`). `on_refusal` is declared but NOT wired: `record_refusal` has no `now` and there is no single choke point carrying one.
+- Tracker caps: `record_fill`, `record_cancellation(_for_scrip)` no longer create trackers beyond `max_tracked_algos/scrips` (record dropped, `tracing::warn!`).
+
+**Remaining**:
+- Make fields private and remove the unaudited `resume_*`/registry methods (breaking; migrate tantra-runtime, tantra-agent-mcp `tools.rs`, tantra-ffi first).
+- Item 4: stricter resume for breach halts (`resume_limit_halts_by` is the privileged path; plain `resume_global_by`/`resume_algo_by` still clear any halt).
+- Item 5 rest: wire `on_refusal` (thread `now` into `record_refusal`), observer events for `halt_*`, and the structured verdict record (`decision_id`, `inputs_digest`).
+
 ## Related
 
 - Root gap 0023 (tamper-evident audit trail unification); `tantra-exec/docs/gaps/0009-audit-wal-integrity.md`.
