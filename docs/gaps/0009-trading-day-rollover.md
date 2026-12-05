@@ -1,6 +1,7 @@
 # 0009 — No trading-day rollover: daily loss, turnover, PnL and OTR counters never reset; daily-loss halt is global and sticky
 
 **Status**: open
+**Done**: items 1 (`RiskEngine::trading_day`, IST fixed +05:30 offset; not yet the tantra-core calendar), 2 (`RiskEngine::roll_session`, idempotent; clears daily_loss, cumulative_*, order_history, OTR trackers; halts untouched), 6, and `OtrTracker::reset` (the reset hook 0008 item 4 needs). **Remaining**: per-algo daily_loss and limits (3), halt cause split + auto-resume (4), unify cumulative vs windowed OTR definitions (5), snapshot of `session_day`, `SharedRiskEngine` passthrough.
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
 **Plan**: [0003](../plans/0003-design-review-2026-11.md)
 

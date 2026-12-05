@@ -109,6 +109,11 @@ impl OtrTracker {
         Self::default()
     }
 
+    /// Clear all counters and windowed events (session rollover).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
     /// Record a newly placed order.
     pub fn record_order_placement(&mut self, ts: DateTime<Utc>) {
         self.orders_placed += 1;

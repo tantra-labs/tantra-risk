@@ -3,7 +3,7 @@
 //! A pure synchronous module that cannot be bypassed by LLMs or strategies.
 //! Operates between Strategy Decision / Execution Request and the Broker Executor.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use std::collections::{HashMap, VecDeque};
@@ -63,6 +63,8 @@ pub struct RiskEngine {
     pub order_history: VecDeque<DateTime<Utc>>,
     /// Cumulative daily realized loss (positive number representing loss in INR)
     pub daily_loss: Decimal,
+    /// Trading day (IST) the day-scoped counters belong to; `None` until first roll.
+    pub session_day: Option<NaiveDate>,
     /// Stop-protection configuration for trade-plan validation
     pub stop_protection: StopProtectionConfig,
 }
@@ -99,6 +101,7 @@ impl Default for RiskEngine {
             price_bands: HashMap::new(),
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
+            session_day: None,
             stop_protection: StopProtectionConfig::default(),
         }
     }
@@ -122,6 +125,7 @@ impl RiskEngine {
             price_bands: HashMap::new(),
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
+            session_day: None,
             stop_protection: StopProtectionConfig::default(),
         }
     }
@@ -306,6 +310,30 @@ impl RiskEngine {
         self.record_cancellation(algo_id, ts);
         let scrip_tracker = self.scrip_trackers.entry(instrument.clone()).or_default();
         scrip_tracker.record_order_mod_or_cancel(ts);
+    }
+
+    /// IST (UTC+05:30) calendar date for `now`.
+    /// Fixed-offset stand-in until the tantra-core exchange calendar is wired (gap 0009).
+    pub fn trading_day(now: DateTime<Utc>) -> NaiveDate {
+        let ist = FixedOffset::east_opt(5 * 3600 + 1800).expect("valid IST offset");
+        now.with_timezone(&ist).date_naive()
+    }
+
+    /// Roll day-scoped state to `day`. Idempotent: returns false (no-op) when
+    /// already on `day`. Halts, limits, registry, bands and refusal counts are
+    /// untouched (gap 0009).
+    pub fn roll_session(&mut self, day: NaiveDate) -> bool {
+        if self.session_day == Some(day) {
+            return false;
+        }
+        self.daily_loss = Decimal::ZERO;
+        self.cumulative_turnover.clear();
+        self.cumulative_pnl.clear();
+        self.order_history.clear();
+        self.algo_trackers.values_mut().for_each(OtrTracker::reset);
+        self.scrip_trackers.values_mut().for_each(OtrTracker::reset);
+        self.session_day = Some(day);
+        true
     }
 
     /// Record realized loss to update daily drawdown.
