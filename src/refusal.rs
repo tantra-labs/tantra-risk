@@ -33,6 +33,14 @@ pub enum RiskRefusal {
         reason: String,
     },
 
+    /// A bounded in-memory structure is full; new state is refused (fail closed).
+    CapacityExceeded {
+        /// Bounded resource (`algo_trackers`, `scrip_trackers`, `otr_events`)
+        resource: String,
+        /// Configured cap
+        limit: u64,
+    },
+
     /// Market-wide index circuit breaker triggered (10%, 15%, 20%).
     MarketCircuitHalt {
         /// Index symbol (e.g. "NIFTY 50", "SENSEX")
@@ -312,6 +320,9 @@ impl fmt::Display for RiskRefusal {
             Self::AlgoNotRegistered { algo_id, reason } => {
                 write!(f, "Algo ID '{algo_id}' not registered: {reason}")
             }
+            Self::CapacityExceeded { resource, limit } => {
+                write!(f, "Capacity exceeded for {resource} (limit {limit})")
+            }
             Self::MarketCircuitHalt {
                 index_symbol,
                 stage_pct,
@@ -538,6 +549,7 @@ impl RiskRefusal {
             Self::GlobalHalted { .. } => "global_halt",
             Self::AlgoHalted { .. } => "algo_halt",
             Self::AlgoNotRegistered { .. } => "algo_not_registered",
+            Self::CapacityExceeded { .. } => "capacity_exceeded",
             Self::MarketCircuitHalt { .. } => "market_circuit_halt",
             Self::OtrBreached { .. } => "sebi_otr_breach",
             Self::ScripOtrBreached { .. } => "sebi_scrip_otr_breach",

@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tantra_core::{InstrumentId, Quantity};
 
+/// Default cap on distinct algo OTR trackers when `max_tracked_algos` is `None`.
+pub const DEFAULT_MAX_TRACKED_ALGOS: u32 = 1_024;
+/// Default cap on distinct scrip OTR trackers when `max_tracked_scrips` is `None`.
+pub const DEFAULT_MAX_TRACKED_SCRIPS: u32 = 16_384;
+/// Default cap on events per OTR tracker when `max_otr_events_per_tracker` is `None`.
+pub const DEFAULT_MAX_OTR_EVENTS: u32 = 200_000;
+
 /// Rate limit: maximum number of approved orders in an event-time window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OrderRateLimit {
@@ -109,12 +116,33 @@ pub struct RiskLimits {
     /// `Some(0)` is invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reference_age_ms: Option<u64>,
+
+    /// Maximum distinct algo OTR trackers. `None` = [`DEFAULT_MAX_TRACKED_ALGOS`];
+    /// `Some(0)` is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tracked_algos: Option<u32>,
+
+    /// Maximum distinct scrip OTR trackers. `None` = [`DEFAULT_MAX_TRACKED_SCRIPS`];
+    /// `Some(0)` is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tracked_scrips: Option<u32>,
+
+    /// Maximum events held per OTR tracker. `None` = [`DEFAULT_MAX_OTR_EVENTS`];
+    /// `Some(0)` is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_otr_events_per_tracker: Option<u32>,
 }
 
 impl RiskLimits {
     /// Validate structural limits sanity.
     pub fn is_valid(&self) -> bool {
         if self.max_reference_age_ms == Some(0) {
+            return false;
+        }
+        if self.max_tracked_algos == Some(0)
+            || self.max_tracked_scrips == Some(0)
+            || self.max_otr_events_per_tracker == Some(0)
+        {
             return false;
         }
         if let Some(l) = self.max_daily_loss_per_algo {

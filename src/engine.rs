@@ -324,6 +324,60 @@ impl RiskEngine {
         self.algo_registry.is_registered_and_active(algo_id).is_ok()
     }
 
+    /// Fail-closed capacity gate for a placement/modification on the algo and
+    /// scrip OTR trackers: refuses new trackers beyond the map caps and
+    /// recording on trackers already holding the per-tracker event cap.
+    fn check_tracker_capacity(
+        &mut self,
+        algo_id: &str,
+        instrument: &InstrumentId,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        let window_ms = self.otr_config.window_1min_ms;
+        let max_algos = self
+            .limits
+            .max_tracked_algos
+            .unwrap_or(crate::limits::DEFAULT_MAX_TRACKED_ALGOS) as usize;
+        let max_scrips = self
+            .limits
+            .max_tracked_scrips
+            .unwrap_or(crate::limits::DEFAULT_MAX_TRACKED_SCRIPS) as usize;
+        let max_events = self
+            .limits
+            .max_otr_events_per_tracker
+            .unwrap_or(crate::limits::DEFAULT_MAX_OTR_EVENTS) as usize;
+        let full = |resource: &str, limit: usize| RiskRefusal::CapacityExceeded {
+            resource: resource.to_string(),
+            limit: limit as u64,
+        };
+        // A tracker at its event cap first evicts events outside the enforced window.
+        if let Some(t) = self.algo_trackers.get_mut(algo_id) {
+            if t.event_count() >= max_events {
+                t.window_otr(now, window_ms);
+            }
+        }
+        if let Some(t) = self.scrip_trackers.get_mut(instrument) {
+            if t.event_count() >= max_events {
+                t.window_otr(now, window_ms);
+            }
+        }
+        match self.algo_trackers.get(algo_id) {
+            None if self.algo_trackers.len() >= max_algos => {
+                return Err(full("algo_trackers", max_algos));
+            }
+            Some(t) if t.event_count() >= max_events => return Err(full("otr_events", max_events)),
+            _ => {}
+        }
+        match self.scrip_trackers.get(instrument) {
+            None if self.scrip_trackers.len() >= max_scrips => {
+                return Err(full("scrip_trackers", max_scrips));
+            }
+            Some(t) if t.event_count() >= max_events => return Err(full("otr_events", max_events)),
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Record a trade fill to update OTR and trackers.
     pub fn record_fill(&mut self, fill: &FillReport) {
         let tracker = self
@@ -1083,6 +1137,11 @@ impl RiskEngine {
         op: GateOp,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        if let Err(r) = self.check_tracker_capacity(algo_id, instrument, now) {
+            self.record_refusal(&r);
+            return Err(r);
+        }
+
         // 3. SEBI Order-to-Trade Ratio Check
         let tracker = self.algo_trackers.entry(algo_id.to_string()).or_default();
 
@@ -1345,6 +1404,11 @@ impl RiskEngine {
                 algo_id: algo_id.to_string(),
                 reason,
             };
+            self.record_refusal(&r);
+            return Err(r);
+        }
+
+        if let Err(r) = self.check_tracker_capacity(algo_id, instrument, now) {
             self.record_refusal(&r);
             return Err(r);
         }

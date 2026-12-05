@@ -51,7 +51,10 @@ pub use concentration_gate::{
 };
 pub use engine::RiskEngine;
 pub use error::RiskError;
-pub use limits::{OrderRateLimit, RiskLimits, RiskStrictness};
+pub use limits::{
+    DEFAULT_MAX_OTR_EVENTS, DEFAULT_MAX_TRACKED_ALGOS, DEFAULT_MAX_TRACKED_SCRIPS, OrderRateLimit,
+    RiskLimits, RiskStrictness,
+};
 pub use metrics::{RISK_EVAL_BUCKETS, RiskMetrics, global_metrics};
 pub use options_suitability_gate::{
     OptionsRiskProfile, OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
