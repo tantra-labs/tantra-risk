@@ -93,6 +93,14 @@ pub struct OtrTracker {
     /// Ring buffer of recent order events for sliding-window computation.
     #[serde(skip)]
     events: VecDeque<OrderEvent>,
+    /// Placements + mod/cancels currently in `events` (kept in lockstep).
+    #[serde(skip)]
+    #[schemars(skip)]
+    ops_in_window: u64,
+    /// Fills currently in `events` (kept in lockstep).
+    #[serde(skip)]
+    #[schemars(skip)]
+    fills_in_window: u64,
 }
 
 impl OtrTracker {
@@ -104,6 +112,7 @@ impl OtrTracker {
     /// Record a newly placed order.
     pub fn record_order_placement(&mut self, ts: DateTime<Utc>) {
         self.orders_placed += 1;
+        self.ops_in_window += 1;
         self.events.push_back(OrderEvent {
             ts,
             kind: OrderEventKind::Placement,
@@ -114,6 +123,7 @@ impl OtrTracker {
     /// in the sliding-window OTR).
     pub fn record_order_modification(&mut self, ts: DateTime<Utc>) {
         self.orders_modified += 1;
+        self.ops_in_window += 1;
         self.events.push_back(OrderEvent {
             ts,
             kind: OrderEventKind::ModOrCancel,
@@ -124,6 +134,7 @@ impl OtrTracker {
     /// [`record_order_modification`](Self::record_order_modification) for modifies).
     pub fn record_order_mod_or_cancel(&mut self, ts: DateTime<Utc>) {
         self.orders_cancelled += 1;
+        self.ops_in_window += 1;
         self.events.push_back(OrderEvent {
             ts,
             kind: OrderEventKind::ModOrCancel,
@@ -133,6 +144,7 @@ impl OtrTracker {
     /// Record an executed trade / fill.
     pub fn record_fill(&mut self, ts: DateTime<Utc>) {
         self.trades_executed += 1;
+        self.fills_in_window += 1;
         self.events.push_back(OrderEvent {
             ts,
             kind: OrderEventKind::Fill,
@@ -161,30 +173,18 @@ impl OtrTracker {
         // Evict expired events from the front of the deque
         while let Some(front) = self.events.front() {
             if front.ts < cutoff {
+                match front.kind {
+                    OrderEventKind::Fill => self.fills_in_window -= 1,
+                    _ => self.ops_in_window -= 1,
+                }
                 self.events.pop_front();
             } else {
                 break;
             }
         }
 
-        let ops_in_window: u64 = self
-            .events
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e.kind,
-                    OrderEventKind::Placement | OrderEventKind::ModOrCancel
-                )
-            })
-            .count() as u64;
-        let trades_in_window: u64 = self
-            .events
-            .iter()
-            .filter(|e| matches!(e.kind, OrderEventKind::Fill))
-            .count() as u64;
-
-        let ops = Decimal::from(ops_in_window);
-        let trades = Decimal::from(trades_in_window.max(1));
+        let ops = Decimal::from(self.ops_in_window);
+        let trades = Decimal::from(self.fills_in_window.max(1));
         ops / trades
     }
 

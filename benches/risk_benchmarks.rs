@@ -24,10 +24,11 @@ fn bench_check_order_basic(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
     engine.register_algo("bench-algo");
     let req = make_order_request("bench-algo", "RELIANCE", 10);
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("check_order_basic", |b| {
         b.iter(|| {
+            now += chrono::Duration::milliseconds(1);
             let result = engine.check_order(black_box(&req), black_box(now));
             let _ = black_box(result);
         })
@@ -49,10 +50,11 @@ fn bench_check_order_with_price_band(c: &mut Criterion) {
         band,
     );
     let req = make_order_request("bench-algo", "RELIANCE", 10);
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("check_order_with_price_band", |b| {
         b.iter(|| {
+            now += chrono::Duration::milliseconds(1);
             let result = engine.check_order(black_box(&req), black_box(now));
             let _ = black_box(result);
         })
@@ -64,10 +66,11 @@ fn bench_check_order_with_otr(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
     engine.register_algo("bench-algo");
     let req = make_order_request("bench-algo", "RELIANCE", 10);
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("check_order_with_otr", |b| {
         b.iter(|| {
+            now += chrono::Duration::milliseconds(1);
             let result = engine.check_order(black_box(&req), black_box(now));
             let _ = black_box(result);
         })
@@ -84,10 +87,11 @@ fn bench_check_order_with_freeze_limit(c: &mut Criterion) {
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
     engine.register_algo("bench-algo");
     let req = make_order_request("bench-algo", "NIFTY", 100);
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("check_order_with_freeze_limit", |b| {
         b.iter(|| {
+            now += chrono::Duration::milliseconds(1);
             let result = engine.check_order(black_box(&req), black_box(now));
             let _ = black_box(result);
         })
@@ -110,10 +114,11 @@ fn bench_check_order_with_notional_limit(c: &mut Criterion) {
         Quantity::from_u64(1000),
         "bench-algo",
     );
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("check_order_with_notional_limit", |b| {
         b.iter(|| {
+            now += chrono::Duration::milliseconds(1);
             let result = engine.check_order(black_box(&req), black_box(now));
             let _ = black_box(result);
         })
@@ -124,10 +129,11 @@ fn bench_check_order_with_notional_limit(c: &mut Criterion) {
 fn bench_check_order_fast(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
     engine.register_algo("bench-algo");
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("check_order_fast", |b| {
         b.iter(|| {
+            now += chrono::Duration::milliseconds(1);
             let result = engine.check_order_fast(
                 black_box("bench-algo"),
                 black_box(&InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap()),
@@ -145,12 +151,13 @@ fn bench_check_order_fast(c: &mut Criterion) {
 fn bench_sequential_order_checks(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
     engine.register_algo("bench-algo");
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("sequential_order_checks", |b| {
         b.iter(|| {
             for i in 0..100u64 {
                 let req = make_order_request("bench-algo", "RELIANCE", i + 1);
+                now += chrono::Duration::milliseconds(1);
                 let result = engine.check_order(black_box(&req), black_box(now));
                 let _ = black_box(result);
             }
@@ -172,10 +179,11 @@ fn bench_otr_breach(c: &mut Criterion) {
     let mut engine = RiskEngine::new(limits, otr_config);
     engine.register_algo("breach-algo");
     let req = make_order_request("breach-algo", "WIPRO", 1);
-    let now = Utc::now();
+    let mut now = Utc::now();
 
     c.bench_function("otr_breach", |b| {
         b.iter(|| {
+            now += chrono::Duration::milliseconds(1);
             let result = engine.check_order(black_box(&req), black_box(now));
             let _ = black_box(result);
         })

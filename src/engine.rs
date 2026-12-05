@@ -870,11 +870,12 @@ impl RiskEngine {
                 self.record_refusal(&r);
                 return Err(r);
             }
+            // Only tracked when a rate limit exists, so the deque stays empty otherwise.
+            self.order_history.push_back(now);
         }
 
         // All checks passed! Record order in rate limiter only
         // (algo and scrip trackers already recorded before their respective checks)
-        self.order_history.push_back(now);
 
         Ok(())
     }
@@ -1354,11 +1355,12 @@ impl RiskEngine {
                 self.record_refusal(&r);
                 return Err(r);
             }
+            // Only tracked when a rate limit exists, so the deque stays empty otherwise.
+            self.order_history.push_back(now);
         }
 
         // All checks passed! Record order in rate limiter only (algo and scrip
         // trackers were already recorded before their respective OTR checks).
-        self.order_history.push_back(now);
 
         Ok(())
     }

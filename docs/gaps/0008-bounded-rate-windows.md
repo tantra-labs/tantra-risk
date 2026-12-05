@@ -1,6 +1,8 @@
 # 0008 — Unbounded growth: `order_history` never evicted without a rate limit; OTR window scans are O(n) per check
 
 **Status**: open
+
+**Done**: items 1, 2 and 5 (running counters in `OtrTracker` for O(1) `window_otr`; `order_history` only filled when an `order_rate_limit` exists; benchmarks use an advancing `now`). **Remaining**: cap on events/tracker maps with a fail-closed `CapacityExceeded` refusal (item 3), and the session reset hook shared with 0009 (item 4).
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
 **Plan**: [0003](../plans/0003-design-review-2026-11.md)
 
