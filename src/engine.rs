@@ -30,7 +30,7 @@ use crate::options_suitability_gate::{
 };
 use crate::otr::{OtrConfig, OtrTracker};
 use crate::refusal::{ReferenceField, RiskRefusal};
-use crate::state::{AlgoState, GlobalState, MarketCircuitHalt};
+use crate::state::{AlgoState, GlobalState, HaltCause, MarketCircuitHalt};
 
 /// Synchronous, deterministic risk engine.
 #[derive(Debug, Clone)]
@@ -65,6 +65,12 @@ pub struct RiskEngine {
     pub daily_loss: Decimal,
     /// Trading day (IST) the day-scoped counters belong to; `None` until first roll.
     pub session_day: Option<NaiveDate>,
+    /// Per-algo realized daily loss (positive INR); cleared on session roll.
+    pub daily_loss_by_algo: HashMap<String, Decimal>,
+    /// Cause of the current global halt, if halted.
+    pub global_halt_cause: Option<HaltCause>,
+    /// Cause of each current per-algo halt.
+    pub algo_halt_causes: HashMap<String, HaltCause>,
     /// Stop-protection configuration for trade-plan validation
     pub stop_protection: StopProtectionConfig,
 }
@@ -102,6 +108,9 @@ impl Default for RiskEngine {
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
+            daily_loss_by_algo: HashMap::new(),
+            global_halt_cause: None,
+            algo_halt_causes: HashMap::new(),
             stop_protection: StopProtectionConfig::default(),
         }
     }
@@ -126,6 +135,9 @@ impl RiskEngine {
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
+            daily_loss_by_algo: HashMap::new(),
+            global_halt_cause: None,
+            algo_halt_causes: HashMap::new(),
             stop_protection: StopProtectionConfig::default(),
         }
     }
@@ -160,12 +172,20 @@ impl RiskEngine {
             reason: reason_str,
             halted_at: timestamp,
         };
+        self.global_halt_cause = Some(HaltCause::Operator);
+    }
+
+    /// Global halt caused by a limit breach (auto-resumed at session rollover).
+    pub fn halt_global_for_breach(&mut self, reason: impl Into<String>, timestamp: DateTime<Utc>) {
+        self.halt_global(reason, timestamp);
+        self.global_halt_cause = Some(HaltCause::LimitBreach);
     }
 
     /// Resume platform trading from global halt.
     pub fn resume_global(&mut self) {
         tracing::info!("Resuming global platform trading");
         self.global_state = GlobalState::Active;
+        self.global_halt_cause = None;
     }
 
     /// Set platform to reduce-only mode.
@@ -217,6 +237,20 @@ impl RiskEngine {
                 halted_at: timestamp,
             },
         );
+        self.algo_halt_causes
+            .insert(algo_id.to_string(), HaltCause::Operator);
+    }
+
+    /// Halt an algo because a limit was breached (auto-resumed at rollover).
+    pub fn halt_algo_for_breach(
+        &mut self,
+        algo_id: &str,
+        reason: impl Into<String>,
+        timestamp: DateTime<Utc>,
+    ) {
+        self.halt_algo(algo_id, reason, timestamp);
+        self.algo_halt_causes
+            .insert(algo_id.to_string(), HaltCause::LimitBreach);
     }
 
     /// Resume an individual algorithm.
@@ -224,6 +258,23 @@ impl RiskEngine {
         tracing::info!("Resumed algo '{}'", algo_id);
         self.algo_states
             .insert(algo_id.to_string(), AlgoState::Active);
+        self.algo_halt_causes.remove(algo_id);
+    }
+
+    /// Resume only halts caused by a limit breach; operator halts are kept.
+    pub fn resume_limit_halts(&mut self) {
+        if self.global_halt_cause == Some(HaltCause::LimitBreach) {
+            self.resume_global();
+        }
+        let ids: Vec<String> = self
+            .algo_halt_causes
+            .iter()
+            .filter(|(_, c)| **c == HaltCause::LimitBreach)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in ids {
+            self.resume_algo(&id);
+        }
     }
 
     /// Update or register a scrip-wise price band.
@@ -327,6 +378,8 @@ impl RiskEngine {
             return false;
         }
         self.daily_loss = Decimal::ZERO;
+        self.daily_loss_by_algo.clear();
+        self.resume_limit_halts();
         self.cumulative_turnover.clear();
         self.cumulative_pnl.clear();
         self.order_history.clear();
@@ -351,6 +404,10 @@ impl RiskEngine {
             .or_insert(Decimal::ZERO) += pnl;
         if pnl < Decimal::ZERO {
             self.daily_loss += -pnl;
+            *self
+                .daily_loss_by_algo
+                .entry(algo_id.to_string())
+                .or_insert(Decimal::ZERO) += -pnl;
         }
     }
 
@@ -479,7 +536,7 @@ impl RiskEngine {
                     self.record_refusal(&r);
                     return Err(r);
                 }
-                self.check_daily_loss(now)
+                self.check_daily_loss(algo_id, now)
             }
         }
     }
@@ -873,7 +930,7 @@ impl RiskEngine {
         }
 
         // 7. Maximum Daily Loss Check
-        self.check_daily_loss(now)?;
+        self.check_daily_loss(algo_id, now)?;
 
         // 8. Order Rate Limit Check (Sliding Event-Time Window)
         if let Some(rate_limit) = self.limits.order_rate_limit {
@@ -1046,7 +1103,7 @@ impl RiskEngine {
             && window_otr > self.otr_config.max_otr
         {
             // Automatically trip circuit breaker for this algo
-            self.halt_algo(
+            self.halt_algo_for_breach(
                 algo_id,
                 format!("Automatic circuit breaker: 1-min OTR breached (ratio: {window_otr})"),
                 now,
@@ -1087,7 +1144,7 @@ impl RiskEngine {
             && scrip_window_otr > self.otr_config.max_otr
         {
             // Automatically halt trading on this scrip
-            self.halt_algo(
+            self.halt_algo_for_breach(
                 algo_id,
                 format!(
                     "Scrip OTR breached for {} (ratio: {scrip_window_otr})",
@@ -1107,13 +1164,43 @@ impl RiskEngine {
         Ok(())
     }
 
+    /// Per-algo daily loss limit; a breach halts only that algo.
+    fn check_algo_daily_loss(
+        &mut self,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        if let Some(limit) = self.limits.max_daily_loss_per_algo {
+            let loss = self
+                .daily_loss_by_algo
+                .get(algo_id)
+                .copied()
+                .unwrap_or(Decimal::ZERO);
+            if loss >= limit {
+                self.halt_algo_for_breach(
+                    algo_id,
+                    format!("Algo daily loss limit breached: {loss} INR >= {limit} INR limit"),
+                    now,
+                );
+                let r = RiskRefusal::DailyLossExceeded {
+                    current_loss: loss,
+                    limit,
+                };
+                self.record_refusal(&r);
+                return Err(r);
+            }
+        }
+        Ok(())
+    }
+
     /// Step 7: maximum daily loss; a breach trips the global kill-switch.
-    fn check_daily_loss(&mut self, now: DateTime<Utc>) -> Result<(), RiskRefusal> {
+    fn check_daily_loss(&mut self, algo_id: &str, now: DateTime<Utc>) -> Result<(), RiskRefusal> {
+        self.check_algo_daily_loss(algo_id, now)?;
         // 7. Maximum Daily Loss Check
         if let Some(max_loss) = self.limits.max_daily_loss {
             if self.daily_loss >= max_loss {
                 // Trip global emergency kill-switch per SEBI requirements
-                self.halt_global(
+                self.halt_global_for_breach(
                     format!(
                         "Daily loss limit breached: {} INR >= {} INR limit",
                         self.daily_loss, max_loss
@@ -1279,7 +1366,7 @@ impl RiskEngine {
         if tracker.total_order_operations() >= self.otr_config.min_orders_before_enforcement
             && window_otr > self.otr_config.max_otr
         {
-            self.halt_algo(
+            self.halt_algo_for_breach(
                 algo_id,
                 format!("Automatic circuit breaker: 1-min OTR breached (ratio: {window_otr})"),
                 now,
@@ -1318,7 +1405,7 @@ impl RiskEngine {
             && scrip_window_otr > self.otr_config.max_otr
         {
             // Automatically halt trading on this scrip
-            self.halt_algo(
+            self.halt_algo_for_breach(
                 algo_id,
                 format!(
                     "Scrip OTR breached for {} (ratio: {scrip_window_otr})",
@@ -1343,9 +1430,10 @@ impl RiskEngine {
         }
 
         // 7. Maximum Daily Loss Check
+        self.check_algo_daily_loss(algo_id, now)?;
         if let Some(max_loss) = self.limits.max_daily_loss {
             if self.daily_loss >= max_loss {
-                self.halt_global(
+                self.halt_global_for_breach(
                     format!(
                         "Daily loss limit breached: {} INR >= {} INR limit",
                         self.daily_loss, max_loss

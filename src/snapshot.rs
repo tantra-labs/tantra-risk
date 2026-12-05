@@ -45,6 +45,12 @@ pub struct RiskSnapshot {
     pub order_history: Vec<DateTime<Utc>>,
     /// Realised daily loss.
     pub daily_loss: Decimal,
+    /// Realised daily loss per algo.
+    #[serde(default)]
+    pub daily_loss_by_algo: BTreeMap<String, Decimal>,
+    /// Trading day the day-scoped counters belong to.
+    #[serde(default)]
+    pub session_day: Option<chrono::NaiveDate>,
 }
 
 /// How much of a snapshot to apply on restore.
@@ -160,6 +166,12 @@ impl RiskEngine {
                 .collect(),
             order_history: self.order_history.iter().copied().collect(),
             daily_loss: self.daily_loss,
+            daily_loss_by_algo: self
+                .daily_loss_by_algo
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+            session_day: self.session_day,
         }
     }
 
@@ -205,6 +217,13 @@ impl RiskEngine {
 
         if scope == RestoreScope::Full {
             self.daily_loss = self.daily_loss.max(snapshot.daily_loss);
+            for (k, v) in &snapshot.daily_loss_by_algo {
+                let e = self.daily_loss_by_algo.entry(k.clone()).or_insert(*v);
+                *e = (*e).max(*v);
+            }
+            if self.session_day.is_none() {
+                self.session_day = snapshot.session_day;
+            }
             for (k, v) in &snapshot.cumulative_turnover {
                 let e = self.cumulative_turnover.entry(k.clone()).or_insert(*v);
                 *e = (*e).max(*v);

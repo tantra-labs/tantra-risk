@@ -72,6 +72,10 @@ pub struct RiskLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_daily_loss: Option<Decimal>,
 
+    /// Maximum daily loss (INR) per algo; a breach halts only that algo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_daily_loss_per_algo: Option<Decimal>,
+
     /// Global order rate limit across the platform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_rate_limit: Option<OrderRateLimit>,
@@ -112,6 +116,11 @@ impl RiskLimits {
     pub fn is_valid(&self) -> bool {
         if self.max_reference_age_ms == Some(0) {
             return false;
+        }
+        if let Some(l) = self.max_daily_loss_per_algo {
+            if l <= Decimal::ZERO {
+                return false;
+            }
         }
         if let Some(notional) = self.max_notional_per_order {
             if notional <= Decimal::ZERO {

@@ -4,6 +4,16 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Why a halt was applied; decides auto-resume at session rollover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HaltCause {
+    /// Manual / operator action; survives session rollover.
+    Operator,
+    /// Automatic halt from a limit breach; cleared at rollover.
+    LimitBreach,
+}
+
 /// Global platform trading state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(tag = "status", rename_all = "snake_case")]

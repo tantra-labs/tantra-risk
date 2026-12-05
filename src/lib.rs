@@ -62,6 +62,6 @@ pub use refusal::{ReferenceField, RiskRefusal};
 pub use shared::{POISONED_HALT_REASON, SharedRiskEngine};
 pub use sizing_gate::{SizingRiskRefusal, validate_sizing_request};
 pub use snapshot::{RISK_SNAPSHOT_VERSION, RestoreScope, RiskSnapshot, RiskStatus, SnapshotError};
-pub use state::{AlgoState, GlobalState};
+pub use state::{AlgoState, GlobalState, HaltCause};
 pub use tool_hints::{McpToolAnnotations, ToolRiskHint, risk_classification};
 pub use trade_plan_gate::{StopProtectionConfig, validate_stop_update, validate_trade_plan};
