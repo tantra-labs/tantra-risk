@@ -89,6 +89,15 @@ impl AlgoIdRegistry {
         }
     }
 
+    /// Whether `algo_id` is known to the registry in any registered state
+    /// (active or suspended). Constant-time, allocation-free.
+    pub fn is_known(&self, algo_id: &str) -> bool {
+        matches!(
+            self.registry.get(algo_id),
+            Some(AlgoRegistrationStatus::Active | AlgoRegistrationStatus::Suspended { .. })
+        )
+    }
+
     /// Returns the number of registered algo IDs.
     pub fn len(&self) -> usize {
         self.registry.len()

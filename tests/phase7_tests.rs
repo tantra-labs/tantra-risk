@@ -251,18 +251,23 @@ fn test_prometheus_metrics_lifecycle() {
     metrics.record_evaluation_duration(0.000_002_000); // 2 µs
     metrics.record_evaluation_duration(0.000_014_000); // 14 µs
 
+    let mut reg = tantra_risk::AlgoIdRegistry::new();
+    reg.register("algo-alpha");
+    reg.register("algo-beta");
+    let reg = &reg;
+
     // 2. Record evaluated decisions
-    metrics.record_order_evaluated("algo-alpha", true);
-    metrics.record_order_evaluated("algo-alpha", false);
-    metrics.record_order_evaluated("algo-beta", true);
+    metrics.record_order_evaluated(reg, "algo-alpha", true);
+    metrics.record_order_evaluated(reg, "algo-alpha", false);
+    metrics.record_order_evaluated(reg, "algo-beta", true);
 
     // 3. Record rule breaches
-    metrics.record_breach("algo-alpha", "sebi_otr_breach");
-    metrics.record_breach("algo-alpha", "price_band_violation");
+    metrics.record_breach(reg, "algo-alpha", "sebi_otr_breach");
+    metrics.record_breach(reg, "algo-alpha", "price_band_violation");
 
     // 4. Update OTR ratios
-    metrics.set_otr_ratio("algo-alpha", "RELIANCE", 12.5);
-    metrics.set_otr_ratio("algo-alpha", "*", 15.0);
+    metrics.set_otr_ratio(reg, "algo-alpha", "RELIANCE", 12.5);
+    metrics.set_otr_ratio(reg, "algo-alpha", "*", 15.0);
 
     // 5. Export text
     let exported = metrics.export_metrics().expect("Export failed");

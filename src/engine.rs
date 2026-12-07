@@ -938,8 +938,9 @@ impl RiskEngine {
             };
             let refusal = self.refuse(refusal);
             let metrics = crate::metrics::global_metrics();
-            metrics.record_order_evaluated(order.algo_id.as_str(), false);
-            metrics.record_breach(order.algo_id.as_str(), refusal.rule());
+            let reg = &self.algo_registry;
+            metrics.record_order_evaluated(reg, order.algo_id.as_str(), false);
+            metrics.record_breach(reg, order.algo_id.as_str(), refusal.rule());
             return Err(refusal);
         }
         if !order.quantity.is_positive() {
@@ -948,8 +949,9 @@ impl RiskEngine {
             };
             let refusal = self.refuse(refusal);
             let metrics = crate::metrics::global_metrics();
-            metrics.record_order_evaluated(order.algo_id.as_str(), false);
-            metrics.record_breach(order.algo_id.as_str(), refusal.rule());
+            let reg = &self.algo_registry;
+            metrics.record_order_evaluated(reg, order.algo_id.as_str(), false);
+            metrics.record_breach(reg, order.algo_id.as_str(), refusal.rule());
             return Err(refusal);
         }
 
@@ -1035,11 +1037,11 @@ impl RiskEngine {
 
         match &result {
             Ok(()) => {
-                metrics.record_order_evaluated(algo_id, true);
+                metrics.record_order_evaluated(&self.algo_registry, algo_id, true);
             }
             Err(refusal) => {
-                metrics.record_order_evaluated(algo_id, false);
-                metrics.record_breach(algo_id, refusal.rule());
+                metrics.record_order_evaluated(&self.algo_registry, algo_id, false);
+                metrics.record_breach(&self.algo_registry, algo_id, refusal.rule());
             }
         }
 
@@ -1475,6 +1477,7 @@ impl RiskEngine {
         };
         if emit_metrics {
             crate::metrics::global_metrics().set_otr_ratio(
+                &self.algo_registry,
                 algo_id,
                 "*",
                 window_otr.to_f64().unwrap_or(0.0),
@@ -1508,6 +1511,7 @@ impl RiskEngine {
         };
         if emit_metrics {
             crate::metrics::global_metrics().set_otr_ratio(
+                &self.algo_registry,
                 algo_id,
                 instrument.symbol(),
                 scrip_window_otr.to_f64().unwrap_or(0.0),
@@ -1642,11 +1646,11 @@ impl RiskEngine {
 
         match &result {
             Ok(()) => {
-                metrics.record_order_evaluated(algo_id, true);
+                metrics.record_order_evaluated(&self.algo_registry, algo_id, true);
             }
             Err(refusal) => {
-                metrics.record_order_evaluated(algo_id, false);
-                metrics.record_breach(algo_id, refusal.rule());
+                metrics.record_order_evaluated(&self.algo_registry, algo_id, false);
+                metrics.record_breach(&self.algo_registry, algo_id, refusal.rule());
             }
         }
 

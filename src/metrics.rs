@@ -26,7 +26,31 @@
 use prometheus::{
     CounterVec, Encoder, GaugeVec, Histogram, HistogramOpts, Opts, Registry, TextEncoder,
 };
-use std::sync::LazyLock;
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+
+use crate::algo_registry::AlgoIdRegistry;
+
+/// Constant `algo_id` label for every id absent from the SEBI registry (gap 0013).
+pub const UNREGISTERED_ALGO_LABEL: &str = "unregistered";
+/// Constant `scrip` label for symbols beyond the distinct-scrip cap.
+pub const OTHER_SCRIP_LABEL: &str = "other";
+/// Aggregate (algo-wide) `scrip` label.
+pub const ALL_SCRIPS_LABEL: &str = "*";
+/// Maximum distinct scrip label values before overflow maps to `"other"`.
+pub const MAX_SCRIP_LABELS: usize = 64;
+
+/// Single label policy for caller-supplied `algo_id`: registered ids keep their
+/// own series, everything else maps to [`UNREGISTERED_ALGO_LABEL`]. Constant-time
+/// and allocation-free; any observer adapter must label through this helper.
+#[inline]
+pub fn algo_label<'a>(registry: &AlgoIdRegistry, algo_id: &'a str) -> &'a str {
+    if registry.is_known(algo_id) {
+        algo_id
+    } else {
+        UNREGISTERED_ALGO_LABEL
+    }
+}
 
 /// Standard sub-microsecond histogram buckets for pre-trade risk evaluation.
 ///
@@ -58,6 +82,7 @@ pub struct RiskMetrics {
     pub orders_evaluated: CounterVec,
     pub breaches: CounterVec,
     pub otr_ratio: GaugeVec,
+    seen_scrips: std::sync::Arc<Mutex<HashSet<String>>>,
 }
 
 impl RiskMetrics {
@@ -104,6 +129,7 @@ impl RiskMetrics {
             orders_evaluated,
             breaches,
             otr_ratio,
+            seen_scrips: std::sync::Arc::default(),
         })
     }
 
@@ -114,26 +140,50 @@ impl RiskMetrics {
     }
 
     /// Record an evaluated order decision (approved or rejected).
+    /// The `algo_id` label is sanitised through [`algo_label`].
     #[inline]
-    pub fn record_order_evaluated(&self, algo_id: &str, approved: bool) {
+    pub fn record_order_evaluated(&self, registry: &AlgoIdRegistry, algo_id: &str, approved: bool) {
         let result = if approved { "approved" } else { "rejected" };
         self.orders_evaluated
-            .with_label_values(&[algo_id, result])
+            .with_label_values(&[algo_label(registry, algo_id), result])
             .inc();
     }
 
-    /// Record a rule breach.
+    /// Record a rule breach. The `algo_id` label is sanitised through [`algo_label`].
     #[inline]
-    pub fn record_breach(&self, algo_id: &str, rule_name: &str) {
-        self.breaches.with_label_values(&[algo_id, rule_name]).inc();
+    pub fn record_breach(&self, registry: &AlgoIdRegistry, algo_id: &str, rule_name: &str) {
+        self.breaches
+            .with_label_values(&[algo_label(registry, algo_id), rule_name])
+            .inc();
     }
 
-    /// Set current active rolling OTR ratio for an algo and scrip.
+    /// Set current active rolling OTR ratio for an algo and scrip. The algo label
+    /// is sanitised through [`algo_label`]; the scrip label is capped at
+    /// [`MAX_SCRIP_LABELS`] distinct values, the rest mapping to `"other"`.
     #[inline]
-    pub fn set_otr_ratio(&self, algo_id: &str, scrip: &str, ratio: f64) {
+    pub fn set_otr_ratio(&self, registry: &AlgoIdRegistry, algo_id: &str, scrip: &str, ratio: f64) {
+        let scrip = self.scrip_label(scrip);
         self.otr_ratio
-            .with_label_values(&[algo_id, scrip])
+            .with_label_values(&[algo_label(registry, algo_id), scrip])
             .set(ratio);
+    }
+
+    fn scrip_label<'a>(&self, scrip: &'a str) -> &'a str {
+        if scrip == ALL_SCRIPS_LABEL {
+            return scrip;
+        }
+        let mut seen = self
+            .seen_scrips
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if seen.contains(scrip) {
+            scrip
+        } else if seen.len() < MAX_SCRIP_LABELS {
+            seen.insert(scrip.to_string());
+            scrip
+        } else {
+            OTHER_SCRIP_LABEL
+        }
     }
 
     /// Access the underlying Prometheus registry.
