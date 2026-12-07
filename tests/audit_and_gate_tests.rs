@@ -33,7 +33,7 @@ fn operator_id_rejects_empty() {
 fn resume_global_by_records_and_resumes() {
     let mut e = RiskEngine::unconfigured();
     assert!(e.global_state().is_halted());
-    let c = e.resume_global_by(&op(), t0());
+    let c = e.resume_global_by(&op(), t0()).unwrap();
     assert!(e.global_state().is_active());
     assert_eq!(c.operator, Some(op()));
     assert_eq!(c.at, t0());
@@ -46,7 +46,7 @@ fn resume_global_by_records_and_resumes() {
 fn observer_receives_state_changes() {
     let rec = Arc::new(Rec::default());
     let mut e = RiskEngine::unconfigured().with_observer(rec.clone());
-    e.resume_global_by(&op(), t0());
+    e.resume_global_by(&op(), t0()).unwrap();
     e.register_algo_by(&op(), "A1", t0());
     let got = rec.0.lock().unwrap();
     assert_eq!(got.len(), 2);
@@ -92,14 +92,14 @@ fn dyn_risk_gate_checks_orders() {
 fn dyn_risk_control_resumes() {
     let mut e = RiskEngine::unconfigured();
     let c: &mut dyn RiskControl = &mut e;
-    c.resume_global_by(&op(), t0());
+    c.resume_global_by(&op(), t0()).unwrap();
     assert!(e.global_state().is_active());
 }
 
 #[test]
 fn shared_with_uses_by_methods() {
     let s = SharedRiskEngine::new(RiskEngine::unconfigured());
-    let c = s.with(|e| e.resume_global_by(&op(), t0()));
+    let c = s.with(|e| e.resume_global_by(&op(), t0())).unwrap();
     assert_eq!(c.to, "active");
     assert!(s.read(|e| e.global_state().is_active()));
 }
@@ -138,4 +138,96 @@ fn record_cancellation_at_cap_does_not_grow() {
     e.record_cancellation("A2", t0());
     assert_eq!(e.algo_trackers.len(), 1);
     assert!(e.algo_trackers.contains_key("A1"));
+}
+
+#[test]
+fn plain_resume_refuses_limit_breach_global_halt() {
+    let mut e = RiskEngine::default();
+    e.halt_global_for_breach("loss", t0());
+    let err = e.resume_global_by(&op(), t0()).unwrap_err();
+    assert_eq!(
+        err,
+        ResumeError::LimitBreachRequiresPrivilegedResume {
+            scope: StateScope::Global
+        }
+    );
+    assert!(e.global_state().is_halted());
+    let cs = e.resume_limit_halts_by(&op(), t0());
+    assert_eq!(cs.len(), 1);
+    assert!(e.global_state().is_active());
+}
+
+#[test]
+fn plain_resume_refuses_limit_breach_algo_halt() {
+    let mut e = RiskEngine::default();
+    e.halt_algo_for_breach("A1", "otr", t0());
+    let err = e.resume_algo_by(&op(), "A1", t0()).unwrap_err();
+    assert_eq!(
+        err,
+        ResumeError::LimitBreachRequiresPrivilegedResume {
+            scope: StateScope::Algo("A1".into())
+        }
+    );
+    assert!(e.algo_state("A1").is_some_and(|s| s.is_halted()));
+    assert_eq!(e.resume_limit_halts_by(&op(), t0()).len(), 1);
+    assert!(e.algo_state("A1").is_some_and(|s| s.is_active()));
+}
+
+#[test]
+fn plain_resume_still_works_for_operator_halts() {
+    let mut e = RiskEngine::default();
+    e.halt_global("manual", t0());
+    e.halt_algo("A1", "manual", t0());
+    assert!(e.resume_global_by(&op(), t0()).is_ok());
+    assert!(e.resume_algo_by(&op(), "A1", t0()).is_ok());
+    assert!(e.global_state().is_active());
+    assert!(e.algo_state("A1").is_some_and(|s| s.is_active()));
+}
+
+#[test]
+fn halts_emit_state_changes() {
+    let rec = Arc::new(Rec::default());
+    let mut e = RiskEngine::default().with_observer(rec.clone());
+    e.halt_global("manual", t0());
+    e.halt_global_for_breach("loss", t0());
+    e.halt_algo("A1", "stop", t0());
+    e.halt_algo_for_breach("A2", "otr", t0());
+    let got = rec.0.lock().unwrap();
+    assert_eq!(got.len(), 4);
+    assert_eq!(
+        got[0].operator.as_ref().map(|o| o.as_str()),
+        Some("system:halt")
+    );
+    assert_eq!(got[0].scope, StateScope::Global);
+    assert_eq!(got[0].from, "active");
+    assert_eq!(got[0].to, "halted: manual");
+    assert_eq!(got[0].reason, "manual");
+    assert_eq!(got[0].at, t0());
+    assert_eq!(
+        got[1].operator.as_ref().map(|o| o.as_str()),
+        Some("system:limit_breach")
+    );
+    assert!(got[1].from.starts_with("halted"));
+    assert_eq!(got[2].scope, StateScope::Algo("A1".into()));
+    assert_eq!(got[2].from, "unset");
+    assert_eq!(
+        got[3].operator.as_ref().map(|o| o.as_str()),
+        Some("system:limit_breach")
+    );
+}
+
+#[test]
+fn auto_halt_on_daily_loss_is_observable() {
+    let rec = Arc::new(Rec::default());
+    let limits = RiskLimits {
+        max_daily_loss: Some(rust_decimal::Decimal::from(10)),
+        ..RiskLimits::default()
+    };
+    let mut e = RiskEngine::new(limits, OtrConfig::default()).with_observer(rec.clone());
+    e.register_algo("A1");
+    e.record_realized_loss(rust_decimal::Decimal::from(50));
+    assert!(gate_check(&mut e).is_err());
+    let got = rec.0.lock().unwrap();
+    assert!(got.iter().any(|c| c.scope == StateScope::Global
+        && c.operator.as_ref().map(|o| o.as_str()) == Some("system:limit_breach")));
 }

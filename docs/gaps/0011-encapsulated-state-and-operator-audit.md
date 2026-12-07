@@ -36,10 +36,11 @@ Any holder of `&mut RiskEngine` (including strategy-adjacent code such as `tantr
 - Item 5 (partial): `RiskObserver` + `RiskEngine::with_observer`. Wired: `on_state_change` for every `*_by` method only (not for unaudited methods or `halt_*`). `on_refusal` is declared but NOT wired: `record_refusal` has no `now` and there is no single choke point carrying one.
 - Tracker caps: `record_fill`, `record_cancellation(_for_scrip)` no longer create trackers beyond `max_tracked_algos/scrips` (record dropped, `tracing::warn!`).
 
+**Done 2026-12-07**: item 4 (`resume_global_by`/`resume_algo_by` return `Result<StateChange, ResumeError>` and refuse LimitBreach halts; `resume_limit_halts_by` is the privileged path), item 5 rest (`RiskObserver::on_refusal(&RefusalRecord)` wired through the single `refuse()` choke point, zero-cost without an observer; `halt_*`/auto-halts emit `StateChange` with `system:*` operator). Tests `tests/refusal_observer_tests.rs`, `tests/audit_and_gate_tests.rs`.
+
 **Remaining**:
 - Make fields private and remove the unaudited `resume_*`/registry methods (breaking; migrate tantra-runtime, tantra-agent-mcp `tools.rs`, tantra-ffi first).
-- Item 4: stricter resume for breach halts (`resume_limit_halts_by` is the privileged path; plain `resume_global_by`/`resume_algo_by` still clear any halt).
-- Item 5 rest: wire `on_refusal` (thread `now` into `record_refusal`), observer events for `halt_*`, and the structured verdict record (`decision_id`, `inputs_digest`).
+- Verdict record fields `decision_id`, `inputs_digest` (need upstream decision ids, tantra-core). `RefusalRecord.now` is `None` for clock-less checks (`check_position_concentration`, `check_mis_leverage`, `check_stop_update`, options/concentration gates).
 
 ## Related
 

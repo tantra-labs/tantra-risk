@@ -29,6 +29,11 @@ impl OperatorId {
         Ok(Self(id))
     }
 
+    /// Fixed system marker for automatic transitions (never empty).
+    pub(crate) fn system(marker: &'static str) -> Self {
+        Self(marker.to_string())
+    }
+
     /// The id as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -64,12 +69,40 @@ pub struct StateChange {
     pub reason: String,
 }
 
+/// Structured record of one refusal, handed to [`RiskObserver::on_refusal`].
+///
+/// `now` is the caller-supplied time; it is `None` for gate methods whose
+/// public signature takes no clock (concentration, MIS leverage, stop update,
+/// options suitability, portfolio concentration).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefusalRecord {
+    /// Algo the check ran for, when known.
+    pub algo_id: Option<String>,
+    /// Instrument the check ran for (display form), when known.
+    pub instrument: Option<String>,
+    /// Rule name, see [`RiskRefusal::rule`].
+    pub rule: &'static str,
+    /// Caller-supplied evaluation time, when the API carries one.
+    pub now: Option<DateTime<Utc>>,
+}
+
+/// Why an audited resume was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResumeError {
+    /// Limit-breach halts clear only through `resume_limit_halts_by`.
+    #[error("limit-breach halt on {scope:?} requires the privileged resume_limit_halts_by")]
+    LimitBreachRequiresPrivilegedResume {
+        /// Scope whose halt was refused.
+        scope: StateScope,
+    },
+}
+
 /// Sink for audit events; every method defaults to a no-op.
 pub trait RiskObserver: Send + Sync + std::fmt::Debug {
-    /// Called after an audited (`*_by`) state transition.
+    /// Called after an audited (`*_by`) state transition and for every halt.
     fn on_state_change(&self, _c: &StateChange) {}
-    /// Called for a refusal (reserved; not yet wired, see gap 0011).
-    fn on_refusal(&self, _rule: &'static str, _at: DateTime<Utc>) {}
+    /// Called for every refusal recorded by the engine.
+    fn on_refusal(&self, _r: &RefusalRecord) {}
 }
 
 /// Check-only handle for strategies: no resume/halt/registry methods.
@@ -97,14 +130,18 @@ pub trait RiskGate {
 /// Privileged, audited control surface.
 pub trait RiskControl: RiskGate {
     /// Audited global resume.
-    fn resume_global_by(&mut self, operator: &OperatorId, now: DateTime<Utc>) -> StateChange;
+    fn resume_global_by(
+        &mut self,
+        operator: &OperatorId,
+        now: DateTime<Utc>,
+    ) -> Result<StateChange, ResumeError>;
     /// Audited per-algo resume.
     fn resume_algo_by(
         &mut self,
         operator: &OperatorId,
         algo_id: &str,
         now: DateTime<Utc>,
-    ) -> StateChange;
+    ) -> Result<StateChange, ResumeError>;
     /// Audited resume of limit-breach halts only.
     fn resume_limit_halts_by(
         &mut self,

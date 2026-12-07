@@ -96,6 +96,28 @@ enum GateOp {
     Modify,
 }
 
+/// Caller-known context for a refusal (no clock read; `now` as supplied).
+#[derive(Debug, Clone, Copy)]
+struct RefCtx<'a> {
+    algo_id: Option<&'a str>,
+    instrument: Option<&'a InstrumentId>,
+    now: Option<DateTime<Utc>>,
+}
+
+impl<'a> RefCtx<'a> {
+    fn new(
+        algo_id: Option<&'a str>,
+        instrument: Option<&'a InstrumentId>,
+        now: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            algo_id,
+            instrument,
+            now,
+        }
+    }
+}
+
 impl Default for RiskEngine {
     fn default() -> Self {
         Self {
@@ -175,20 +197,40 @@ impl RiskEngine {
     }
 
     /// Trigger platform-wide emergency kill switch.
+    ///
+    /// Emits a [`crate::audit::StateChange`] (operator marker `system:halt`) to an installed observer.
     pub fn halt_global(&mut self, reason: impl Into<String>, timestamp: DateTime<Utc>) {
-        let reason_str = reason.into();
-        tracing::warn!("TRIGGERING GLOBAL KILL-SWITCH: {}", reason_str);
+        self.halt_global_with(reason.into(), timestamp, HaltCause::Operator);
+    }
+
+    fn halt_global_with(&mut self, reason: String, timestamp: DateTime<Utc>, cause: HaltCause) {
+        tracing::warn!("TRIGGERING GLOBAL KILL-SWITCH: {}", reason);
+        let from = self
+            .observer
+            .is_some()
+            .then(|| Self::global_label(&self.global_state));
+        let to_reason = self.observer.is_some().then(|| reason.clone());
         self.global_state = GlobalState::Halted {
-            reason: reason_str,
+            reason,
             halted_at: timestamp,
         };
-        self.global_halt_cause = Some(HaltCause::Operator);
+        self.global_halt_cause = Some(cause);
+        if let (Some(from), Some(r)) = (from, to_reason) {
+            let to = format!("halted: {r}");
+            self.emit_system(
+                timestamp,
+                cause,
+                crate::audit::StateScope::Global,
+                from,
+                to,
+                &r,
+            );
+        }
     }
 
     /// Global halt caused by a limit breach (auto-resumed at session rollover).
     pub fn halt_global_for_breach(&mut self, reason: impl Into<String>, timestamp: DateTime<Utc>) {
-        self.halt_global(reason, timestamp);
-        self.global_halt_cause = Some(HaltCause::LimitBreach);
+        self.halt_global_with(reason.into(), timestamp, HaltCause::LimitBreach);
     }
 
     /// Resume platform trading from global halt.
@@ -240,17 +282,41 @@ impl RiskEngine {
         reason: impl Into<String>,
         timestamp: DateTime<Utc>,
     ) {
-        let reason_str = reason.into();
-        tracing::warn!("Halted algo '{}': {}", algo_id, reason_str);
+        self.halt_algo_with(algo_id, reason.into(), timestamp, HaltCause::Operator);
+    }
+
+    fn halt_algo_with(
+        &mut self,
+        algo_id: &str,
+        reason: String,
+        timestamp: DateTime<Utc>,
+        cause: HaltCause,
+    ) {
+        tracing::warn!("Halted algo '{}': {}", algo_id, reason);
+        let from = self
+            .observer
+            .is_some()
+            .then(|| Self::algo_label(self.algo_states.get(algo_id)));
+        let r = self.observer.is_some().then(|| reason.clone());
         self.algo_states.insert(
             algo_id.to_string(),
             AlgoState::Halted {
-                reason: reason_str,
+                reason,
                 halted_at: timestamp,
             },
         );
-        self.algo_halt_causes
-            .insert(algo_id.to_string(), HaltCause::Operator);
+        self.algo_halt_causes.insert(algo_id.to_string(), cause);
+        if let (Some(from), Some(r)) = (from, r) {
+            let to = format!("Halted {{ reason: {r:?} }}");
+            self.emit_system(
+                timestamp,
+                cause,
+                crate::audit::StateScope::Algo(algo_id.to_string()),
+                from,
+                to,
+                &r,
+            );
+        }
     }
 
     /// Halt an algo because a limit was breached (auto-resumed at rollover).
@@ -260,9 +326,7 @@ impl RiskEngine {
         reason: impl Into<String>,
         timestamp: DateTime<Utc>,
     ) {
-        self.halt_algo(algo_id, reason, timestamp);
-        self.algo_halt_causes
-            .insert(algo_id.to_string(), HaltCause::LimitBreach);
+        self.halt_algo_with(algo_id, reason.into(), timestamp, HaltCause::LimitBreach);
     }
 
     /// Resume an individual algorithm.
@@ -356,7 +420,7 @@ impl RiskEngine {
 
     // ---- audit: observer, read accessors, `_by` operator-attributed methods (gap 0011) ----
 
-    /// Install an audit observer (state-change events only; see gap 0011).
+    /// Install an audit observer (state changes, halts and refusals; see gap 0011).
     pub fn with_observer(mut self, o: std::sync::Arc<dyn crate::audit::RiskObserver>) -> Self {
         self.observer = Some(o);
         self
@@ -366,6 +430,30 @@ impl RiskEngine {
         if let Some(o) = &self.observer {
             o.on_state_change(c);
         }
+    }
+
+    /// Emit a halt transition with a system operator marker (observer only).
+    fn emit_system(
+        &self,
+        at: DateTime<Utc>,
+        cause: HaltCause,
+        scope: crate::audit::StateScope,
+        from: String,
+        to: String,
+        reason: &str,
+    ) {
+        let marker = match cause {
+            HaltCause::Operator => "system:halt",
+            HaltCause::LimitBreach => "system:limit_breach",
+        };
+        self.emit(&crate::audit::StateChange {
+            at,
+            operator: Some(crate::audit::OperatorId::system(marker)),
+            scope,
+            from,
+            to,
+            reason: reason.to_string(),
+        });
     }
 
     fn global_label(s: &GlobalState) -> String {
@@ -446,7 +534,26 @@ impl RiskEngine {
     }
 
     /// Audited [`Self::resume_global`].
+    ///
+    /// Refuses with [`crate::ResumeError::LimitBreachRequiresPrivilegedResume`]
+    /// when the global halt was caused by a limit breach; use
+    /// [`Self::resume_limit_halts_by`] for that. Operator halts resume normally.
     pub fn resume_global_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        now: DateTime<Utc>,
+    ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
+        if self.global_halt_cause == Some(HaltCause::LimitBreach) {
+            return Err(
+                crate::audit::ResumeError::LimitBreachRequiresPrivilegedResume {
+                    scope: crate::audit::StateScope::Global,
+                },
+            );
+        }
+        Ok(self.resume_global_audited(operator, now))
+    }
+
+    fn resume_global_audited(
         &mut self,
         operator: &crate::audit::OperatorId,
         now: DateTime<Utc>,
@@ -464,7 +571,27 @@ impl RiskEngine {
     }
 
     /// Audited [`Self::resume_algo`].
+    ///
+    /// Refuses with [`crate::ResumeError::LimitBreachRequiresPrivilegedResume`]
+    /// when the algo halt was caused by a limit breach; use
+    /// [`Self::resume_limit_halts_by`] for that. Operator halts resume normally.
     pub fn resume_algo_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        algo_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
+        if self.algo_halt_causes.get(algo_id) == Some(&HaltCause::LimitBreach) {
+            return Err(
+                crate::audit::ResumeError::LimitBreachRequiresPrivilegedResume {
+                    scope: crate::audit::StateScope::Algo(algo_id.to_string()),
+                },
+            );
+        }
+        Ok(self.resume_algo_audited(operator, algo_id, now))
+    }
+
+    fn resume_algo_audited(
         &mut self,
         operator: &crate::audit::OperatorId,
         algo_id: &str,
@@ -491,7 +618,7 @@ impl RiskEngine {
     ) -> Vec<crate::audit::StateChange> {
         let mut out = Vec::new();
         if self.global_halt_cause == Some(HaltCause::LimitBreach) {
-            out.push(self.resume_global_by(operator, now));
+            out.push(self.resume_global_audited(operator, now));
         }
         let mut ids: Vec<String> = self
             .algo_halt_causes
@@ -501,7 +628,7 @@ impl RiskEngine {
             .collect();
         ids.sort();
         for id in ids {
-            out.push(self.resume_algo_by(operator, &id, now));
+            out.push(self.resume_algo_audited(operator, &id, now));
         }
         out
     }
@@ -755,8 +882,19 @@ impl RiskEngine {
     }
 
     /// Single refusal path: count the refusal by rule and hand it back.
-    fn refuse(&mut self, refusal: RiskRefusal) -> RiskRefusal {
+    ///
+    /// The observer (if any) is notified with the caller-supplied context; no
+    /// string is built unless one is installed.
+    fn refuse(&mut self, refusal: RiskRefusal, ctx: RefCtx<'_>) -> RiskRefusal {
         self.record_refusal(&refusal);
+        if let Some(o) = &self.observer {
+            o.on_refusal(&crate::audit::RefusalRecord {
+                algo_id: ctx.algo_id.map(str::to_string),
+                instrument: ctx.instrument.map(ToString::to_string),
+                rule: refusal.rule(),
+                now: ctx.now,
+            });
+        }
         refusal
     }
 
@@ -820,7 +958,7 @@ impl RiskEngine {
             let refusal = RiskRefusal::InvalidOrder {
                 error: e.to_string(),
             };
-            return Err(self.refuse(refusal));
+            return Err(self.refuse(refusal, RefCtx::new(None, None, Some(now))));
         }
 
         match decision {
@@ -834,7 +972,11 @@ impl RiskEngine {
             } => {
                 let inst = match self.resolve_place_order_instrument(symbol) {
                     Ok(id) => id,
-                    Err(r) => return Err(self.refuse(r)),
+                    Err(r) => {
+                        return Err(
+                            self.refuse(r, RefCtx::new(Some(algo_id.as_str()), None, Some(now)))
+                        );
+                    }
                 };
                 self.evaluate_core(algo_id, &inst, *side, *qty, *price_limit, now, None, false)
             }
@@ -876,12 +1018,18 @@ impl RiskEngine {
                     let r = RiskRefusal::InvalidOrder {
                         error: "modify must change price or quantity".to_string(),
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(
+                        r,
+                        RefCtx::new(Some(algo_id.as_str()), Some(instrument), Some(now)),
+                    ));
                 }
                 // Pure checks first; OTR is recorded only on approval (gap 0014).
                 self.check_gate_state(algo_id, GateOp::Modify, now)?;
                 if let Err(r) = self.check_modify_reference(instrument, *new_qty, *new_price, now) {
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(
+                        r,
+                        RefCtx::new(Some(algo_id.as_str()), Some(instrument), Some(now)),
+                    ));
                 }
                 self.check_daily_loss(algo_id, now)?;
                 self.check_otr(algo_id, instrument, now, true)?;
@@ -944,7 +1092,14 @@ impl RiskEngine {
             let refusal = RiskRefusal::InvalidOrder {
                 error: "algo_id cannot be empty".to_string(),
             };
-            let refusal = self.refuse(refusal);
+            let refusal = self.refuse(
+                refusal,
+                RefCtx::new(
+                    Some(order.algo_id.as_str()),
+                    Some(&order.instrument),
+                    Some(now),
+                ),
+            );
             let metrics = crate::metrics::global_metrics();
             let reg = &self.algo_registry;
             metrics.record_order_evaluated(reg, order.algo_id.as_str(), false);
@@ -955,7 +1110,14 @@ impl RiskEngine {
             let refusal = RiskRefusal::InvalidOrder {
                 error: "quantity must be strictly positive".to_string(),
             };
-            let refusal = self.refuse(refusal);
+            let refusal = self.refuse(
+                refusal,
+                RefCtx::new(
+                    Some(order.algo_id.as_str()),
+                    Some(&order.instrument),
+                    Some(now),
+                ),
+            );
             let metrics = crate::metrics::global_metrics();
             let reg = &self.algo_registry;
             metrics.record_order_evaluated(reg, order.algo_id.as_str(), false);
@@ -1315,7 +1477,7 @@ impl RiskEngine {
         // 4-6. Reference-data rules: staleness, price band, market collar,
         //      max quantity, freeze limit, max notional.
         if let Err(r) = self.check_reference_rules(instrument, side, quantity, limit_price, now) {
-            return Err(self.refuse(r));
+            return Err(self.refuse(r, RefCtx::new(Some(algo_id), Some(instrument), Some(now))));
         }
 
         // 7. Maximum Daily Loss Check
@@ -1356,7 +1518,7 @@ impl RiskEngine {
                 limit: rate_limit.max_orders,
                 window_ms: rate_limit.window_ms,
             };
-            return Err(self.refuse(r));
+            return Err(self.refuse(r, RefCtx::new(None, None, Some(now))));
         }
         Ok(())
     }
@@ -1374,7 +1536,7 @@ impl RiskEngine {
             let r = RiskRefusal::GlobalHalted {
                 reason: reason.clone(),
             };
-            return Err(self.refuse(r));
+            return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
         }
 
         // 1.25 Reduce-Only Mode Check
@@ -1399,7 +1561,7 @@ impl RiskEngine {
                 let r = RiskRefusal::ReduceOnlyViolation {
                     details: details.to_string(),
                 };
-                return Err(self.refuse(r));
+                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
             }
         }
 
@@ -1412,7 +1574,7 @@ impl RiskEngine {
                         stage_pct: circuit.stage_pct,
                         resume_at: Some(resume),
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
                 }
                 None => {
                     let r = RiskRefusal::MarketCircuitHalt {
@@ -1420,7 +1582,7 @@ impl RiskEngine {
                         stage_pct: circuit.stage_pct,
                         resume_at: None,
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
                 }
                 _ => {} // cooling-off period has passed
             }
@@ -1440,14 +1602,14 @@ impl RiskEngine {
                         algo_id: algo_id.to_string(),
                         reason: reason.clone(),
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
                 }
             } else {
                 let r = RiskRefusal::AlgoHalted {
                     algo_id: algo_id.to_string(),
                     reason: reason.clone(),
                 };
-                return Err(self.refuse(r));
+                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
             }
         }
 
@@ -1457,7 +1619,7 @@ impl RiskEngine {
                 algo_id: algo_id.to_string(),
                 reason: e.to_string(),
             };
-            return Err(self.refuse(r));
+            return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
         }
 
         Ok(())
@@ -1476,7 +1638,7 @@ impl RiskEngine {
         emit_metrics: bool,
     ) -> Result<(), RiskRefusal> {
         if let Err(r) = self.check_tracker_capacity(algo_id, instrument, now) {
-            return Err(self.refuse(r));
+            return Err(self.refuse(r, RefCtx::new(Some(algo_id), Some(instrument), Some(now))));
         }
         let max_otr = self.otr_config.max_otr;
 
@@ -1494,11 +1656,14 @@ impl RiskEngine {
                     .get(instrument)
                     .map(|t| t.assess(now, &self.otr_config).ratio)
                     .unwrap_or(Decimal::ZERO);
-                return Err(self.refuse(RiskRefusal::ScripOtrBreached {
-                    instrument: instrument.clone(),
-                    current_otr,
-                    max_otr,
-                }));
+                return Err(self.refuse(
+                    RiskRefusal::ScripOtrBreached {
+                        instrument: instrument.clone(),
+                        current_otr,
+                        max_otr,
+                    },
+                    RefCtx::new(Some(algo_id), Some(instrument), Some(now)),
+                ));
             }
         }
 
@@ -1523,11 +1688,14 @@ impl RiskEngine {
                 format!("Automatic circuit breaker: 1-min OTR breached (ratio: {window_otr})"),
                 now,
             );
-            return Err(self.refuse(RiskRefusal::OtrBreached {
-                algo_id: algo_id.to_string(),
-                current_otr: window_otr,
-                max_otr,
-            }));
+            return Err(self.refuse(
+                RiskRefusal::OtrBreached {
+                    algo_id: algo_id.to_string(),
+                    current_otr: window_otr,
+                    max_otr,
+                },
+                RefCtx::new(Some(algo_id), Some(instrument), Some(now)),
+            ));
         }
         if let Some(warning) = algo_verdict.warning {
             tracing::warn!(
@@ -1557,11 +1725,14 @@ impl RiskEngine {
                 instrument.symbol()
             );
             self.scrip_halts.insert(instrument.clone(), now);
-            return Err(self.refuse(RiskRefusal::ScripOtrBreached {
-                instrument: instrument.clone(),
-                current_otr: scrip_window_otr,
-                max_otr,
-            }));
+            return Err(self.refuse(
+                RiskRefusal::ScripOtrBreached {
+                    instrument: instrument.clone(),
+                    current_otr: scrip_window_otr,
+                    max_otr,
+                },
+                RefCtx::new(Some(algo_id), Some(instrument), Some(now)),
+            ));
         }
 
         Ok(())
@@ -1621,7 +1792,7 @@ impl RiskEngine {
                     current_loss: loss,
                     limit,
                 };
-                return Err(self.refuse(r));
+                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
             }
         }
         Ok(())
@@ -1645,7 +1816,7 @@ impl RiskEngine {
                     current_loss: self.daily_loss,
                     limit: max_loss,
                 };
-                return Err(self.refuse(r));
+                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
             }
         }
 
@@ -1732,7 +1903,7 @@ impl RiskEngine {
                         instrument: Some(instrument.clone()),
                         field: ReferenceField::TotalEquity,
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(r, RefCtx::new(None, Some(instrument), None)));
                 }
             } else {
                 let concentration = (position_value / total_equity) * Decimal::from(100);
@@ -1743,7 +1914,7 @@ impl RiskEngine {
                         total_equity,
                         max_pct,
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(r, RefCtx::new(None, Some(instrument), None)));
                 }
             }
         }
@@ -1784,7 +1955,7 @@ impl RiskEngine {
                         instrument: None,
                         field: ReferenceField::TotalEquity,
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(r, RefCtx::new(None, None, None)));
                 }
             } else {
                 let leverage = gross_exposure / total_equity;
@@ -1794,7 +1965,7 @@ impl RiskEngine {
                         total_equity,
                         max_leverage,
                     };
-                    return Err(self.refuse(r));
+                    return Err(self.refuse(r, RefCtx::new(None, None, None)));
                 }
             }
         }
@@ -1858,7 +2029,7 @@ impl RiskEngine {
             collar_bps,
             &self.stop_protection,
         );
-        result.map_err(|r| self.refuse(r))
+        result.map_err(|r| self.refuse(r, RefCtx::new(None, None, Some(_now))))
     }
 
     /// Synchronously validate a trailing-stop update (no-widening TSL rule).
@@ -1872,7 +2043,7 @@ impl RiskEngine {
         new_stop: Price,
     ) -> Result<(), RiskRefusal> {
         let result = validate_stop_update(side, current_stop, new_stop);
-        result.map_err(|r| self.refuse(r))
+        result.map_err(|r| self.refuse(r, RefCtx::new(None, None, None)))
     }
 
     /// Non-bypassable options suitability check shared by agent research tools
@@ -1911,7 +2082,7 @@ impl RiskEngine {
                 },
             }
         };
-        outcome.map_err(|r| self.refuse(r))
+        outcome.map_err(|r| self.refuse(r, RefCtx::new(None, None, None)))
     }
 
     /// Portfolio accumulation gate shared by research proposals and pre-trade staging (gap 0017).
@@ -1930,7 +2101,7 @@ impl RiskEngine {
         } else {
             evaluate_concentration(input, limits)
         };
-        outcome.map_err(|r| self.refuse(r))
+        outcome.map_err(|r| self.refuse(r, RefCtx::new(None, None, None)))
     }
 }
 
@@ -1965,7 +2136,7 @@ impl crate::audit::RiskControl for RiskEngine {
         &mut self,
         operator: &crate::audit::OperatorId,
         now: DateTime<Utc>,
-    ) -> crate::audit::StateChange {
+    ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
         RiskEngine::resume_global_by(self, operator, now)
     }
 
@@ -1974,7 +2145,7 @@ impl crate::audit::RiskControl for RiskEngine {
         operator: &crate::audit::OperatorId,
         algo_id: &str,
         now: DateTime<Utc>,
-    ) -> crate::audit::StateChange {
+    ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
         RiskEngine::resume_algo_by(self, operator, algo_id, now)
     }
 
