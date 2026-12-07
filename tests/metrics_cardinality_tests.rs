@@ -2,6 +2,8 @@
 //! `algo_id` / scrip input. Single `#[test]` because the metrics are a global
 //! singleton shared by every engine in the process.
 
+#![cfg(feature = "prometheus-metrics")]
+
 use chrono::{DateTime, Duration, Utc};
 use tantra_core::{Exchange, InstrumentId, OrderSide, Quantity};
 use tantra_risk::metrics::{MAX_SCRIP_LABELS, OTHER_SCRIP_LABEL, UNREGISTERED_ALGO_LABEL};

@@ -15,7 +15,11 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "1"
 tracing = "0.1"
 schemars = { version = "0.8", features = ["derive", "chrono", "uuid1", "rust_decimal"] }
-prometheus = "0.13"
+prometheus = { version = "0.13", optional = true }
+
+[features]
+default = ["prometheus-metrics"]
+prometheus-metrics = ["dep:prometheus"]
 
 [dev-dependencies]
 uuid = "1"

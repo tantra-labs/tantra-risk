@@ -3,6 +3,8 @@
 //! - 7.2 Observability & Prometheus Metrics Instrumentation (with OpenTelemetry TraceContext)
 //! - 7.3 Mutation Testing Rigor (freeze slicing, concentration, leverage, fast checks)
 
+#![cfg_attr(not(feature = "prometheus-metrics"), allow(unused_imports))]
+
 use chrono::Utc;
 use rust_decimal::Decimal;
 
@@ -242,6 +244,7 @@ fn test_sizing_engine_global_halt() {
 // 7.2 Observability & Prometheus Metrics Instrumentation Tests
 // ============================================================================
 
+#[cfg(feature = "prometheus-metrics")]
 #[test]
 fn test_prometheus_metrics_lifecycle() {
     let metrics = tantra_risk::RiskMetrics::new().expect("Failed to create metrics");
@@ -279,6 +282,7 @@ fn test_prometheus_metrics_lifecycle() {
     assert!(exported.contains("sebi_otr_breach"));
 }
 
+#[cfg(feature = "prometheus-metrics")]
 #[test]
 fn test_opentelemetry_w3c_traceparent_propagation() {
     let mut engine = RiskEngine::default();

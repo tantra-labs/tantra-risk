@@ -1178,7 +1178,7 @@ impl RiskEngine {
         trace_context: Option<&TraceContext>,
         reduces_position: bool,
     ) -> Result<(), RiskRefusal> {
-        let start_time = std::time::Instant::now();
+        let start_time = crate::metrics::EvalTimer::start();
 
         // Span creation and trace-id string building only when an INFO
         // subscriber is interested (gap 0015 item 3): no per-call allocation
@@ -1227,7 +1227,7 @@ impl RiskEngine {
             true,
         );
 
-        let duration_secs = start_time.elapsed().as_secs_f64();
+        let duration_secs = start_time.elapsed_secs();
         let metrics = crate::metrics::global_metrics();
         metrics.record_evaluation_duration(duration_secs);
 
@@ -1841,11 +1841,11 @@ impl RiskEngine {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
-        let start_time = std::time::Instant::now();
+        let start_time = crate::metrics::EvalTimer::start();
         let result =
             self.check_order_fast_checks(algo_id, instrument, side, quantity, limit_price, now);
 
-        let duration_secs = start_time.elapsed().as_secs_f64();
+        let duration_secs = start_time.elapsed_secs();
         let metrics = crate::metrics::global_metrics();
         metrics.record_evaluation_duration(duration_secs);
 

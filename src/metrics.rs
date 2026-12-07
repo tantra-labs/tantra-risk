@@ -23,11 +23,12 @@
 //! - `risk_breaches_total{algo_id, rule_name}`: Individual regulatory and risk rule violations.
 //! - `risk_otr_current_ratio{algo_id, scrip}`: Active rolling Order-to-Trade Ratio.
 
-use prometheus::{
-    CounterVec, Encoder, GaugeVec, Histogram, HistogramOpts, Opts, Registry, TextEncoder,
-};
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
+//!
+//! # Cargo feature `prometheus-metrics` (default on)
+//!
+//! With the feature off (e.g. `wasm32-unknown-unknown`, gap 0015) [`RiskMetrics`]
+//! is a zero-cost no-op with the same recording API, and [`EvalTimer`] never
+//! reads the clock, keeping the crate free of `std::time::Instant`.
 
 use crate::algo_registry::AlgoIdRegistry;
 
@@ -74,141 +75,241 @@ pub const RISK_EVAL_BUCKETS: &[f64] = &[
     0.000_100_000, // 100 µs
 ];
 
-/// Pre-trade risk gate Prometheus metrics collector.
-#[derive(Clone)]
-pub struct RiskMetrics {
-    registry: Registry,
-    pub eval_duration: Histogram,
-    pub orders_evaluated: CounterVec,
-    pub breaches: CounterVec,
-    pub otr_ratio: GaugeVec,
-    seen_scrips: std::sync::Arc<Mutex<HashSet<String>>>,
-}
+/// Evaluation timer: wall-clock when `prometheus-metrics` is on, inert otherwise.
+#[derive(Clone, Copy)]
+pub struct EvalTimer(#[cfg(feature = "prometheus-metrics")] std::time::Instant);
 
-impl RiskMetrics {
-    /// Initialize a new RiskMetrics registry and register all pre-trade risk metrics.
-    pub fn new() -> Result<Self, prometheus::Error> {
-        let registry = Registry::new();
-
-        // 1. Evaluation duration histogram with sub-microsecond buckets
-        let hist_opts = HistogramOpts::new(
-            "risk_eval_duration_seconds",
-            "Histogram of pre-trade risk evaluation latency in seconds",
-        )
-        .buckets(RISK_EVAL_BUCKETS.to_vec());
-        let eval_duration = Histogram::with_opts(hist_opts)?;
-        registry.register(Box::new(eval_duration.clone()))?;
-
-        // 2. Orders evaluated counter (labels: algo_id, result)
-        let orders_opts = Opts::new(
-            "risk_orders_evaluated_total",
-            "Total number of orders evaluated by pre-trade risk gate",
-        );
-        let orders_evaluated = CounterVec::new(orders_opts, &["algo_id", "result"])?;
-        registry.register(Box::new(orders_evaluated.clone()))?;
-
-        // 3. Breaches counter (labels: algo_id, rule_name)
-        let breach_opts = Opts::new(
-            "risk_breaches_total",
-            "Total number of pre-trade risk and regulatory rule breaches",
-        );
-        let breaches = CounterVec::new(breach_opts, &["algo_id", "rule_name"])?;
-        registry.register(Box::new(breaches.clone()))?;
-
-        // 4. Current OTR ratio gauge (labels: algo_id, scrip)
-        let otr_opts = Opts::new(
-            "risk_otr_current_ratio",
-            "Active rolling Order-to-Trade Ratio (OTR) per algo_id and scrip",
-        );
-        let otr_ratio = GaugeVec::new(otr_opts, &["algo_id", "scrip"])?;
-        registry.register(Box::new(otr_ratio.clone()))?;
-
-        Ok(Self {
-            registry,
-            eval_duration,
-            orders_evaluated,
-            breaches,
-            otr_ratio,
-            seen_scrips: std::sync::Arc::default(),
-        })
-    }
-
-    /// Record risk evaluation latency in seconds.
+impl EvalTimer {
+    /// Start timing (no clock read without `prometheus-metrics`).
     #[inline]
-    pub fn record_evaluation_duration(&self, duration_seconds: f64) {
-        self.eval_duration.observe(duration_seconds);
-    }
-
-    /// Record an evaluated order decision (approved or rejected).
-    /// The `algo_id` label is sanitised through [`algo_label`].
-    #[inline]
-    pub fn record_order_evaluated(&self, registry: &AlgoIdRegistry, algo_id: &str, approved: bool) {
-        let result = if approved { "approved" } else { "rejected" };
-        self.orders_evaluated
-            .with_label_values(&[algo_label(registry, algo_id), result])
-            .inc();
-    }
-
-    /// Record a rule breach. The `algo_id` label is sanitised through [`algo_label`].
-    #[inline]
-    pub fn record_breach(&self, registry: &AlgoIdRegistry, algo_id: &str, rule_name: &str) {
-        self.breaches
-            .with_label_values(&[algo_label(registry, algo_id), rule_name])
-            .inc();
-    }
-
-    /// Set current active rolling OTR ratio for an algo and scrip. The algo label
-    /// is sanitised through [`algo_label`]; the scrip label is capped at
-    /// [`MAX_SCRIP_LABELS`] distinct values, the rest mapping to `"other"`.
-    #[inline]
-    pub fn set_otr_ratio(&self, registry: &AlgoIdRegistry, algo_id: &str, scrip: &str, ratio: f64) {
-        let scrip = self.scrip_label(scrip);
-        self.otr_ratio
-            .with_label_values(&[algo_label(registry, algo_id), scrip])
-            .set(ratio);
-    }
-
-    fn scrip_label<'a>(&self, scrip: &'a str) -> &'a str {
-        if scrip == ALL_SCRIPS_LABEL {
-            return scrip;
+    pub fn start() -> Self {
+        #[cfg(feature = "prometheus-metrics")]
+        {
+            Self(std::time::Instant::now())
         }
-        let mut seen = self
-            .seen_scrips
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if seen.contains(scrip) {
-            scrip
-        } else if seen.len() < MAX_SCRIP_LABELS {
-            seen.insert(scrip.to_string());
-            scrip
-        } else {
-            OTHER_SCRIP_LABEL
+        #[cfg(not(feature = "prometheus-metrics"))]
+        {
+            Self()
         }
     }
 
-    /// Access the underlying Prometheus registry.
-    pub fn registry(&self) -> &Registry {
-        &self.registry
-    }
-
-    /// Export registered Prometheus metrics as UTF-8 Prometheus text format.
-    pub fn export_metrics(&self) -> Result<String, prometheus::Error> {
-        let metric_families = self.registry.gather();
-        let encoder = TextEncoder::new();
-        let mut buffer = Vec::new();
-        encoder.encode(&metric_families, &mut buffer)?;
-        String::from_utf8(buffer)
-            .map_err(|e| prometheus::Error::Msg(format!("Prometheus text conversion failed: {e}")))
+    /// Elapsed seconds (always `0.0` without `prometheus-metrics`).
+    #[inline]
+    pub fn elapsed_secs(&self) -> f64 {
+        #[cfg(feature = "prometheus-metrics")]
+        {
+            self.0.elapsed().as_secs_f64()
+        }
+        #[cfg(not(feature = "prometheus-metrics"))]
+        {
+            0.0
+        }
     }
 }
 
-/// Global lazy-initialized singleton metrics collector.
-pub static GLOBAL_RISK_METRICS: LazyLock<RiskMetrics> = LazyLock::new(|| {
-    RiskMetrics::new().expect("Failed to initialize global pre-trade risk metrics collector")
-});
+#[cfg(not(feature = "prometheus-metrics"))]
+mod noop {
+    use super::AlgoIdRegistry;
 
-/// Get a reference to the global pre-trade risk metrics collector.
-#[inline]
-pub fn global_metrics() -> &'static RiskMetrics {
-    &GLOBAL_RISK_METRICS
+    /// No-op metrics collector (feature `prometheus-metrics` disabled).
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct RiskMetrics;
+
+    impl RiskMetrics {
+        /// Always succeeds.
+        pub fn new() -> Result<Self, std::convert::Infallible> {
+            Ok(Self)
+        }
+        /// No-op.
+        #[inline]
+        pub fn record_evaluation_duration(&self, _duration_seconds: f64) {}
+        /// No-op.
+        #[inline]
+        pub fn record_order_evaluated(&self, _r: &AlgoIdRegistry, _algo_id: &str, _approved: bool) {
+        }
+        /// No-op.
+        #[inline]
+        pub fn record_breach(&self, _r: &AlgoIdRegistry, _algo_id: &str, _rule_name: &str) {}
+        /// No-op.
+        #[inline]
+        pub fn set_otr_ratio(
+            &self,
+            _r: &AlgoIdRegistry,
+            _algo_id: &str,
+            _scrip: &str,
+            _ratio: f64,
+        ) {
+        }
+    }
+
+    static NOOP: RiskMetrics = RiskMetrics;
+
+    /// Reference to the no-op collector.
+    #[inline]
+    pub fn global_metrics() -> &'static RiskMetrics {
+        &NOOP
+    }
 }
+#[cfg(not(feature = "prometheus-metrics"))]
+pub use noop::{RiskMetrics, global_metrics};
+
+#[cfg(feature = "prometheus-metrics")]
+mod prom {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+
+    /// Pre-trade risk gate Prometheus metrics collector.
+    #[derive(Clone)]
+    pub struct RiskMetrics {
+        registry: prometheus::Registry,
+        pub eval_duration: prometheus::Histogram,
+        pub orders_evaluated: prometheus::CounterVec,
+        pub breaches: prometheus::CounterVec,
+        pub otr_ratio: prometheus::GaugeVec,
+        seen_scrips: std::sync::Arc<Mutex<HashSet<String>>>,
+    }
+
+    impl RiskMetrics {
+        /// Initialize a new RiskMetrics registry and register all pre-trade risk metrics.
+        pub fn new() -> Result<Self, prometheus::Error> {
+            let registry = prometheus::Registry::new();
+
+            // 1. Evaluation duration histogram with sub-microsecond buckets
+            let hist_opts = prometheus::HistogramOpts::new(
+                "risk_eval_duration_seconds",
+                "prometheus::Histogram of pre-trade risk evaluation latency in seconds",
+            )
+            .buckets(RISK_EVAL_BUCKETS.to_vec());
+            let eval_duration = prometheus::Histogram::with_opts(hist_opts)?;
+            registry.register(Box::new(eval_duration.clone()))?;
+
+            // 2. Orders evaluated counter (labels: algo_id, result)
+            let orders_opts = prometheus::Opts::new(
+                "risk_orders_evaluated_total",
+                "Total number of orders evaluated by pre-trade risk gate",
+            );
+            let orders_evaluated =
+                prometheus::CounterVec::new(orders_opts, &["algo_id", "result"])?;
+            registry.register(Box::new(orders_evaluated.clone()))?;
+
+            // 3. Breaches counter (labels: algo_id, rule_name)
+            let breach_opts = prometheus::Opts::new(
+                "risk_breaches_total",
+                "Total number of pre-trade risk and regulatory rule breaches",
+            );
+            let breaches = prometheus::CounterVec::new(breach_opts, &["algo_id", "rule_name"])?;
+            registry.register(Box::new(breaches.clone()))?;
+
+            // 4. Current OTR ratio gauge (labels: algo_id, scrip)
+            let otr_opts = prometheus::Opts::new(
+                "risk_otr_current_ratio",
+                "Active rolling Order-to-Trade Ratio (OTR) per algo_id and scrip",
+            );
+            let otr_ratio = prometheus::GaugeVec::new(otr_opts, &["algo_id", "scrip"])?;
+            registry.register(Box::new(otr_ratio.clone()))?;
+
+            Ok(Self {
+                registry,
+                eval_duration,
+                orders_evaluated,
+                breaches,
+                otr_ratio,
+                seen_scrips: std::sync::Arc::default(),
+            })
+        }
+
+        /// Record risk evaluation latency in seconds.
+        #[inline]
+        pub fn record_evaluation_duration(&self, duration_seconds: f64) {
+            self.eval_duration.observe(duration_seconds);
+        }
+
+        /// Record an evaluated order decision (approved or rejected).
+        /// The `algo_id` label is sanitised through [`algo_label`].
+        #[inline]
+        pub fn record_order_evaluated(
+            &self,
+            registry: &AlgoIdRegistry,
+            algo_id: &str,
+            approved: bool,
+        ) {
+            let result = if approved { "approved" } else { "rejected" };
+            self.orders_evaluated
+                .with_label_values(&[algo_label(registry, algo_id), result])
+                .inc();
+        }
+
+        /// Record a rule breach. The `algo_id` label is sanitised through [`algo_label`].
+        #[inline]
+        pub fn record_breach(&self, registry: &AlgoIdRegistry, algo_id: &str, rule_name: &str) {
+            self.breaches
+                .with_label_values(&[algo_label(registry, algo_id), rule_name])
+                .inc();
+        }
+
+        /// Set current active rolling OTR ratio for an algo and scrip. The algo label
+        /// is sanitised through [`algo_label`]; the scrip label is capped at
+        /// [`MAX_SCRIP_LABELS`] distinct values, the rest mapping to `"other"`.
+        #[inline]
+        pub fn set_otr_ratio(
+            &self,
+            registry: &AlgoIdRegistry,
+            algo_id: &str,
+            scrip: &str,
+            ratio: f64,
+        ) {
+            let scrip = self.scrip_label(scrip);
+            self.otr_ratio
+                .with_label_values(&[algo_label(registry, algo_id), scrip])
+                .set(ratio);
+        }
+
+        fn scrip_label<'a>(&self, scrip: &'a str) -> &'a str {
+            if scrip == ALL_SCRIPS_LABEL {
+                return scrip;
+            }
+            let mut seen = self
+                .seen_scrips
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if seen.contains(scrip) {
+                scrip
+            } else if seen.len() < MAX_SCRIP_LABELS {
+                seen.insert(scrip.to_string());
+                scrip
+            } else {
+                OTHER_SCRIP_LABEL
+            }
+        }
+
+        /// Access the underlying Prometheus registry.
+        pub fn registry(&self) -> &prometheus::Registry {
+            &self.registry
+        }
+
+        /// Export registered Prometheus metrics as UTF-8 Prometheus text format.
+        pub fn export_metrics(&self) -> Result<String, prometheus::Error> {
+            let metric_families = self.registry.gather();
+            let encoder = prometheus::TextEncoder::new();
+            let mut buffer = Vec::new();
+            prometheus::Encoder::encode(&encoder, &metric_families, &mut buffer)?;
+            String::from_utf8(buffer).map_err(|e| {
+                prometheus::Error::Msg(format!("Prometheus text conversion failed: {e}"))
+            })
+        }
+    }
+
+    /// Global lazy-initialized singleton metrics collector.
+    pub static GLOBAL_RISK_METRICS: LazyLock<RiskMetrics> = LazyLock::new(|| {
+        RiskMetrics::new().expect("Failed to initialize global pre-trade risk metrics collector")
+    });
+
+    /// Get a reference to the global pre-trade risk metrics collector.
+    #[inline]
+    pub fn global_metrics() -> &'static RiskMetrics {
+        &GLOBAL_RISK_METRICS
+    }
+}
+#[cfg(feature = "prometheus-metrics")]
+pub use prom::*;

@@ -22,9 +22,9 @@ The headline contract of the crate is unenforced: any change (including those pr
 2. DONE: `tests/alloc_free_fast_path_tests.rs` (counting `#[global_allocator]`, no dhat) asserts zero allocations over 1000 steady-state `check_order_fast` approve calls. Before the test used steady state, 12 allocations were observed: amortised `VecDeque` growth of the two OTR event buffers (algo + scrip) when events accumulate within the window; not a per-call allocation.
 3. DONE: `evaluate_core` span and trace-id/traceparent strings are built only when `tracing::enabled!(INFO)`.
 4. DONE: `src/metrics.rs` docs corrected; `check_order_fast` documented as the SLA path. Remaining: route REST and actors to it (other repos).
-5. PARTIAL: wasm32 `cargo check` step added with `continue-on-error`; a clean wasm build is still open (`prometheus` / `Instant`).
+5. DONE (2026-12-07): `prometheus` is behind default-on feature `prometheus-metrics`; `EvalTimer` in `src/metrics.rs` owns the only `Instant` use (no clock when the feature is off). CI step `cargo check --target wasm32-unknown-unknown --lib --no-default-features --profile prod` is blocking; plus `--no-default-features --all-targets` check.
 
-**Remaining**: CI enforcement actually running (pushed and green), clean wasm32 build, and a recorded measured p99.99 number.
+**Measured 2026-12-07** (`cargo bench --profile prod`, Criterion mean): `check_order` 3.9-4.1 us, `check_order_fast` 4.1 us, `otr_breach` 4.0 us (budget 15 us). **Remaining**: CI workflow actually pushed and green; a true p99.99 tail measurement (Criterion reports means only; needs a histogram bench, e.g. hdrhistogram over 1M calls).
 
 **Verification**: the CI job itself (fmt, clippy `-D warnings`, `make check`, targeted tests with `--profile prod`, bench compare gate, wasm32 check); `tests/alloc_free_fast_path_tests.rs`.
 
