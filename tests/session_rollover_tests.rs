@@ -82,3 +82,36 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn shared_roll_is_idempotent_and_clears_day_state() {
+    use tantra_risk::SharedRiskEngine;
+    let s = SharedRiskEngine::new(engine());
+    assert_eq!(s.session_day(), None);
+    assert!(s.roll_session(day(5)));
+    assert_eq!(s.session_day(), Some(day(5)));
+    s.with(|e| e.record_realized_loss(Decimal::new(7, 0)));
+    s.with(|e| e.record_cancellation("a1", ts()));
+    assert!(!s.roll_session(day(5)));
+    assert_eq!(s.read(|e| e.daily_loss), Decimal::new(7, 0));
+    assert!(s.roll_session(day(6)));
+    assert_eq!(s.read(|e| e.daily_loss), Decimal::ZERO);
+    assert!(s.read(|e| {
+        e.algo_trackers
+            .values()
+            .all(|t| t.day_order_operations() == 0)
+    }));
+    assert_eq!(
+        SharedRiskEngine::trading_day(ts()),
+        RiskEngine::trading_day(ts())
+    );
+}
+
+#[test]
+fn shared_roll_leaves_operator_halts() {
+    use tantra_risk::{GlobalState, SharedRiskEngine};
+    let s = SharedRiskEngine::new(engine());
+    s.with(|e| e.halt_global("operator kill", ts()));
+    assert!(s.roll_session(day(5)));
+    assert!(s.read(|e| matches!(e.global_state, GlobalState::Halted { .. })));
+}

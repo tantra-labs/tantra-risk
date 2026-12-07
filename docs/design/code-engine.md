@@ -87,8 +87,8 @@ with `GlobalState::Active`, empty trackers, and `RiskLimits::default()` / `OtrCo
 | `record_realized_loss(&mut self, loss_inr: Decimal)` | Add a positive realized loss to `daily_loss`. |
 | `record_pnl(&mut self, algo_id: &str, pnl: Decimal)` | Accumulate per-algo PnL; a negative PnL adds to `daily_loss`. |
 | `record_refusal(&mut self, refusal: &RiskRefusal)` | Bump `refusal_counts[rule]`. |
-| `otr_for_algo(&self, algo_id) -> Option<Decimal>` | Current cumulative OTR for an algo. |
-| `otr_for_scrip(&self, instrument: &InstrumentId) -> Option<Decimal>` | Current cumulative OTR for a scrip. |
+| `otr_for_algo(&self, algo_id, now) -> Option<Decimal>` | One-minute windowed OTR for an algo. |
+| `otr_for_scrip(&self, instrument: &InstrumentId, now) -> Option<Decimal>` | One-minute windowed OTR for a scrip. |
 | `total_refusals(&self) -> u64` / `refusals_for_rule(&self, rule) -> u64` | Refusal statistics. |
 | `turnover_for_algo(&self, algo_id) -> Decimal` / `pnl_for_algo(&self, algo_id) -> Decimal` | Per-algo daily turnover / PnL. |
 

@@ -760,14 +760,18 @@ impl RiskEngine {
         refusal
     }
 
-    /// Returns the current OTR for a specific algo ID.
-    pub fn otr_for_algo(&self, algo_id: &str) -> Option<Decimal> {
-        self.algo_trackers.get(algo_id).map(|t| t.current_otr())
+    /// Enforced (one-minute window) OTR for an algo ID at `now`.
+    pub fn otr_for_algo(&self, algo_id: &str, now: DateTime<Utc>) -> Option<Decimal> {
+        self.algo_trackers
+            .get(algo_id)
+            .map(|t| t.assess(now, &self.otr_config).ratio)
     }
 
-    /// Returns the current OTR for a specific instrument.
-    pub fn otr_for_scrip(&self, instrument: &InstrumentId) -> Option<Decimal> {
-        self.scrip_trackers.get(instrument).map(|t| t.current_otr())
+    /// Enforced (one-minute window) OTR for an instrument at `now`.
+    pub fn otr_for_scrip(&self, instrument: &InstrumentId, now: DateTime<Utc>) -> Option<Decimal> {
+        self.scrip_trackers
+            .get(instrument)
+            .map(|t| t.assess(now, &self.otr_config).ratio)
     }
 
     /// Returns total refusal count across all rules.
@@ -1474,8 +1478,6 @@ impl RiskEngine {
         if let Err(r) = self.check_tracker_capacity(algo_id, instrument, now) {
             return Err(self.refuse(r));
         }
-        let window_ms = self.otr_config.window_1min_ms;
-        let min_ops = self.otr_config.min_orders_before_enforcement;
         let max_otr = self.otr_config.max_otr;
 
         // 3.5a Scrip already halted by a prior breach (auto-resume after cooldown).
@@ -1490,7 +1492,7 @@ impl RiskEngine {
                 let current_otr = self
                     .scrip_trackers
                     .get(instrument)
-                    .map(|t| t.current_otr())
+                    .map(|t| t.assess(now, &self.otr_config).ratio)
                     .unwrap_or(Decimal::ZERO);
                 return Err(self.refuse(RiskRefusal::ScripOtrBreached {
                     instrument: instrument.clone(),
@@ -1501,10 +1503,12 @@ impl RiskEngine {
         }
 
         // 3. SEBI Order-to-Trade Ratio Check (algo)
-        let (ops_after, window_otr) = match self.algo_trackers.get_mut(algo_id) {
-            Some(t) => t.prospective_window_otr(now, window_ms),
-            None => (1, Decimal::ONE),
+        let cfg = &self.otr_config;
+        let algo_verdict = match self.algo_trackers.get_mut(algo_id) {
+            Some(t) => t.assess_prospective(now, cfg),
+            None => OtrTracker::new().assess_prospective(now, cfg),
         };
+        let window_otr = algo_verdict.ratio;
         if emit_metrics {
             crate::metrics::global_metrics().set_otr_ratio(
                 &self.algo_registry,
@@ -1513,7 +1517,7 @@ impl RiskEngine {
                 window_otr.to_f64().unwrap_or(0.0),
             );
         }
-        if ops_after >= min_ops && window_otr > max_otr {
+        if algo_verdict.breached {
             self.halt_algo_for_breach(
                 algo_id,
                 format!("Automatic circuit breaker: 1-min OTR breached (ratio: {window_otr})"),
@@ -1525,20 +1529,20 @@ impl RiskEngine {
                 max_otr,
             }));
         }
-        if let Some(t) = self.algo_trackers.get(algo_id) {
-            if let Some(warning) = t.warning_ratio(&self.otr_config) {
-                tracing::warn!(
-                    "Algo '{algo_id}' OTR in warning zone: {warning} > {}",
-                    self.otr_config.warning_threshold
-                );
-            }
+        if let Some(warning) = algo_verdict.warning {
+            tracing::warn!(
+                "Algo '{algo_id}' OTR in warning zone: {warning} > {}",
+                self.otr_config.warning_threshold
+            );
         }
 
         // 3.5 Per-Scrip OTR Circuit Breaker (SEBI scrip-level OTR limits)
-        let (scrip_ops_after, scrip_window_otr) = match self.scrip_trackers.get_mut(instrument) {
-            Some(t) => t.prospective_window_otr(now, window_ms),
-            None => (1, Decimal::ONE),
+        let cfg = &self.otr_config;
+        let scrip_verdict = match self.scrip_trackers.get_mut(instrument) {
+            Some(t) => t.assess_prospective(now, cfg),
+            None => OtrTracker::new().assess_prospective(now, cfg),
         };
+        let scrip_window_otr = scrip_verdict.ratio;
         if emit_metrics {
             crate::metrics::global_metrics().set_otr_ratio(
                 &self.algo_registry,
@@ -1547,7 +1551,7 @@ impl RiskEngine {
                 scrip_window_otr.to_f64().unwrap_or(0.0),
             );
         }
-        if scrip_ops_after >= min_ops && scrip_window_otr > max_otr {
+        if scrip_verdict.breached {
             tracing::warn!(
                 "Scrip OTR breached for {} (ratio: {scrip_window_otr}); halting scrip",
                 instrument.symbol()

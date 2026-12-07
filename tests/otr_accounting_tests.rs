@@ -63,8 +63,8 @@ fn repeated_freeze_refusals_do_not_halt_algo_or_inflate_otr() {
         Some(AlgoState::Halted { .. })
     ));
     assert!(fast(&mut e, ALGO, &nifty, 10, None).is_ok());
-    assert_eq!(e.algo_trackers[ALGO].total_order_operations(), 1);
-    assert_eq!(e.scrip_trackers[&nifty].total_order_operations(), 1);
+    assert_eq!(e.algo_trackers[ALGO].day_order_operations(), 1);
+    assert_eq!(e.scrip_trackers[&nifty].day_order_operations(), 1);
 }
 
 #[test]

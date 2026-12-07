@@ -628,5 +628,5 @@ fn attested_reducing_order_matches_check_order_when_active() {
         a.check_order(&order, now).is_ok(),
         b.check_order_reducing(&order, now).is_ok()
     );
-    assert_eq!(a.otr_for_algo("algo-1"), b.otr_for_algo("algo-1"));
+    assert_eq!(a.otr_for_algo("algo-1", now), b.otr_for_algo("algo-1", now));
 }

@@ -62,7 +62,7 @@ pub use options_suitability_gate::{
     OptionsRiskProfile, OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
     evaluate_options_suitability,
 };
-pub use otr::{DEFAULT_MIN_ORDERS_BEFORE_ENFORCEMENT, OtrConfig, OtrTracker};
+pub use otr::{DEFAULT_MIN_ORDERS_BEFORE_ENFORCEMENT, OtrAssessment, OtrConfig, OtrTracker};
 pub use refusal::{ReferenceField, RiskRefusal};
 pub use shared::{POISONED_HALT_REASON, SharedRiskEngine};
 pub use sizing_gate::{SizingRiskRefusal, validate_sizing_request};

@@ -13,7 +13,7 @@
 
 use crate::engine::RiskEngine;
 use crate::snapshot::{RiskSnapshot, RiskStatus};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 /// Reason recorded on the global halt applied after lock poisoning.
@@ -65,6 +65,22 @@ impl SharedRiskEngine {
     /// Current operational status.
     pub fn status(&self) -> RiskStatus {
         self.read(|e| e.status())
+    }
+
+    /// IST trading day for `now` (see [`RiskEngine::trading_day`]).
+    pub fn trading_day(now: DateTime<Utc>) -> NaiveDate {
+        RiskEngine::trading_day(now)
+    }
+
+    /// The trading day the engine last rolled to, if any.
+    pub fn session_day(&self) -> Option<NaiveDate> {
+        self.read(|e| e.session_day)
+    }
+
+    /// Roll day-scoped state to `day`; idempotent (see [`RiskEngine::roll_session`]).
+    /// Returns false when already on `day`.
+    pub fn roll_session(&self, day: NaiveDate) -> bool {
+        self.with(|e| e.roll_session(day))
     }
 
     /// True when both handles point at the same engine.

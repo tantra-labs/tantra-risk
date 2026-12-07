@@ -116,7 +116,7 @@ fn merge_tracker<K: Clone>(
 ) {
     let replace = match current {
         None => true,
-        Some(c) => c.total_order_operations() < snap.total_order_operations(),
+        Some(c) => c.day_order_operations() < snap.day_order_operations(),
     };
     if replace {
         put(key.clone(), snap.clone());

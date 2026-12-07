@@ -18,8 +18,8 @@ fn test_cumulative_otr() {
     }
     tracker.record_fill(now);
 
-    assert_eq!(tracker.total_order_operations(), 10);
-    assert_eq!(tracker.current_otr(), Decimal::from(10));
+    assert_eq!(tracker.day_order_operations(), 10);
+    assert_eq!(tracker.day_otr(), Decimal::from(10));
 }
 
 #[test]
@@ -66,14 +66,14 @@ fn test_is_breached_grace_period() {
     for _ in 0..3 {
         tracker.record_order_placement(now);
     }
-    assert!(!tracker.is_breached(&config));
+    assert!(!tracker.is_breached(now, &config));
 
     // Place 2 more (total 5, meets grace period), OTR = 5/1 = 5 (below max 10)
     for _ in 0..2 {
         tracker.record_order_placement(now);
     }
     tracker.record_fill(now);
-    assert!(!tracker.is_breached(&config));
+    assert!(!tracker.is_breached(now, &config));
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn test_is_breached_exceeded() {
         tracker.record_order_placement(now);
     }
     tracker.record_fill(now);
-    assert!(tracker.is_breached(&config));
+    assert!(tracker.is_breached(now, &config));
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn test_warning_ratio() {
     }
     tracker.record_fill(now);
 
-    assert_eq!(tracker.warning_ratio(&config), Some(Decimal::from(45)));
+    assert_eq!(tracker.warning_ratio(now, &config), Some(Decimal::from(45)));
 
     // Place 55 orders, 1 fill -> OTR = 55, above max, no warning
     let mut tracker2 = OtrTracker::new();
@@ -120,11 +120,11 @@ fn test_warning_ratio() {
         tracker2.record_order_placement(now);
     }
     tracker2.record_fill(now);
-    assert_eq!(tracker2.warning_ratio(&config), None);
+    assert_eq!(tracker2.warning_ratio(now, &config), None);
 }
 
 #[test]
-fn test_total_order_operations_with_all_three_types() {
+fn test_day_order_operations_with_all_three_types() {
     let mut tracker = OtrTracker::new();
     let now = Utc::now();
     // 5 placed, 4 modified, 3 cancelled
@@ -136,7 +136,7 @@ fn test_total_order_operations_with_all_three_types() {
         tracker.record_order_mod_or_cancel(now);
     }
     // Total must be 5 + 4 + 3 = 12. If (5 - 4) + 3, it would be 4!
-    assert_eq!(tracker.total_order_operations(), 12);
+    assert_eq!(tracker.day_order_operations(), 12);
 }
 
 #[test]
@@ -179,18 +179,18 @@ fn test_is_breached_grace_period_high_ratio() {
     for _ in 0..3 {
         tracker.record_order_placement(now);
     }
-    assert_eq!(tracker.current_otr(), Decimal::from(3));
-    assert!(!tracker.is_breached(&config));
+    assert_eq!(tracker.day_otr(), Decimal::from(3));
+    assert!(!tracker.is_breached(now, &config));
 
     // 4 orders, 0 fills -> 4 < 5, still NOT breached
     tracker.record_order_placement(now);
-    assert_eq!(tracker.total_order_operations(), 4);
-    assert!(!tracker.is_breached(&config));
+    assert_eq!(tracker.day_order_operations(), 4);
+    assert!(!tracker.is_breached(now, &config));
 
     // 5 orders, 0 fills -> 5 >= 5 and OTR 5 > 2 -> NOW breached
     tracker.record_order_placement(now);
-    assert_eq!(tracker.total_order_operations(), 5);
-    assert!(tracker.is_breached(&config));
+    assert_eq!(tracker.day_order_operations(), 5);
+    assert!(tracker.is_breached(now, &config));
 }
 
 #[test]
@@ -207,10 +207,10 @@ fn test_record_cancellations_and_modifications() {
 
     assert_eq!(tracker.orders_placed, 3);
     assert_eq!(tracker.orders_cancelled, 2);
-    assert_eq!(tracker.total_order_operations(), 5);
+    assert_eq!(tracker.day_order_operations(), 5);
     assert_eq!(tracker.event_count(), 5);
     // 5 ops, 0 trades -> OTR = 5 / 1 = 5
-    assert_eq!(tracker.current_otr(), Decimal::from(5));
+    assert_eq!(tracker.day_otr(), Decimal::from(5));
 }
 
 #[test]
@@ -222,19 +222,19 @@ fn test_multiple_fills_and_division() {
         tracker.record_order_placement(now);
     }
     // 0 fills -> 12 / 1 = 12
-    assert_eq!(tracker.current_otr(), Decimal::from(12));
+    assert_eq!(tracker.day_otr(), Decimal::from(12));
 
     tracker.record_fill(now);
     // 1 fill -> 12 / 1 = 12
-    assert_eq!(tracker.current_otr(), Decimal::from(12));
+    assert_eq!(tracker.day_otr(), Decimal::from(12));
 
     tracker.record_fill(now);
     // 2 fills -> 12 / 2 = 6
-    assert_eq!(tracker.current_otr(), Decimal::from(6));
+    assert_eq!(tracker.day_otr(), Decimal::from(6));
 
     tracker.record_fill(now);
     // 3 fills -> 12 / 3 = 4
-    assert_eq!(tracker.current_otr(), Decimal::from(4));
+    assert_eq!(tracker.day_otr(), Decimal::from(4));
     assert_eq!(tracker.event_count(), 15);
 }
 
@@ -283,25 +283,25 @@ fn test_is_breached_boundary_conditions() {
     for _ in 0..4 {
         tracker.record_order_placement(now);
     }
-    assert!(!tracker.is_breached(&config));
+    assert!(!tracker.is_breached(now, &config));
 
     // Exactly 5 orders (meets enforcement), OTR = 5 <= 10 -> not breached
     tracker.record_order_placement(now);
-    assert_eq!(tracker.total_order_operations(), 5);
-    assert!(!tracker.is_breached(&config));
+    assert_eq!(tracker.day_order_operations(), 5);
+    assert!(!tracker.is_breached(now, &config));
 
     // 10 orders, 1 fill -> OTR = 10 == max_otr -> NOT breached (strictly >)
     for _ in 0..5 {
         tracker.record_order_placement(now);
     }
     tracker.record_fill(now);
-    assert_eq!(tracker.current_otr(), Decimal::from(10));
-    assert!(!tracker.is_breached(&config));
+    assert_eq!(tracker.day_otr(), Decimal::from(10));
+    assert!(!tracker.is_breached(now, &config));
 
     // 11 orders, 1 fill -> OTR = 11 > max_otr -> BREACHED!
     tracker.record_order_placement(now);
-    assert_eq!(tracker.current_otr(), Decimal::from(11));
-    assert!(tracker.is_breached(&config));
+    assert_eq!(tracker.day_otr(), Decimal::from(11));
+    assert!(tracker.is_breached(now, &config));
 }
 
 #[test]
@@ -319,23 +319,23 @@ fn test_warning_ratio_exact_boundaries() {
     for _ in 0..40 {
         tracker.record_order_placement(now);
     }
-    assert_eq!(tracker.current_otr(), Decimal::from(40));
-    assert_eq!(tracker.warning_ratio(&config), None);
+    assert_eq!(tracker.day_otr(), Decimal::from(40));
+    assert_eq!(tracker.warning_ratio(now, &config), None);
 
     // 41 orders -> OTR 41 > 40 and <= 50 -> Some(41)
     tracker.record_order_placement(now);
-    assert_eq!(tracker.current_otr(), Decimal::from(41));
-    assert_eq!(tracker.warning_ratio(&config), Some(Decimal::from(41)));
+    assert_eq!(tracker.day_otr(), Decimal::from(41));
+    assert_eq!(tracker.warning_ratio(now, &config), Some(Decimal::from(41)));
 
     // 50 orders -> OTR 50 == max_otr -> Some(50)
     for _ in 0..9 {
         tracker.record_order_placement(now);
     }
-    assert_eq!(tracker.current_otr(), Decimal::from(50));
-    assert_eq!(tracker.warning_ratio(&config), Some(Decimal::from(50)));
+    assert_eq!(tracker.day_otr(), Decimal::from(50));
+    assert_eq!(tracker.warning_ratio(now, &config), Some(Decimal::from(50)));
 
     // 51 orders -> OTR 51 > max_otr -> None (breached, not warning)
     tracker.record_order_placement(now);
-    assert_eq!(tracker.current_otr(), Decimal::from(51));
-    assert_eq!(tracker.warning_ratio(&config), None);
+    assert_eq!(tracker.day_otr(), Decimal::from(51));
+    assert_eq!(tracker.warning_ratio(now, &config), None);
 }

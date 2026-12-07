@@ -17,7 +17,7 @@ as gaps. Every gap below was verified against `src/` on the filing date (2026-11
 
 | # | Title | Severity | Status | Plan |
 |---|-------|----------|--------|------|
-| [0009](0009-trading-day-rollover.md) | No trading-day rollover; sticky global daily-loss halt | High | open | [0003](../plans/0003-design-review-2026-11.md) |
+| [0009](0009-trading-day-rollover.md) | No trading-day rollover; sticky global daily-loss halt | High | risk-side done; runtime/ffi migration pending | [0003](../plans/0003-design-review-2026-11.md) |
 | [0011](0011-encapsulated-state-and-operator-audit.md) | `pub` mutable engine state; unaudited resume | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
 | [0012](0012-decision-exchange-and-algo-id-typing.md) | Hardcoded `Exchange::Nse`; stringly-typed algo and instrument identity | Medium | partial (item 2, registry errors done; needs tantra-core `Decision` typing) | [0003](../plans/0003-design-review-2026-11.md) |
 | [0015](0015-latency-sla-ci-gate.md) | Latency SLA and allocation claim not verified in CI | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |

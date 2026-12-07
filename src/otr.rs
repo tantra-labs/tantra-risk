@@ -4,9 +4,9 @@
 //! algorithmic orders must maintain acceptable OTR levels to avoid exchange penalties
 //! and regulatory intervention.
 //!
-//! The tracker supports both cumulative totals (for backward compatibility) and
-//! sliding-window OTR computation over 1-minute, 5-minute, and session windows
-//! using a circular ring buffer of event timestamps.
+//! Enforced OTR is the one-minute sliding window ([`OtrTracker::assess`]). The
+//! cumulative counters are day-scoped statistics (`day_*` accessors), reset by
+//! `RiskEngine::roll_session`, and never decide breach or warning.
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -77,6 +77,17 @@ pub enum OrderEventKind {
     ModOrCancel,
     /// Trade executed / fill received.
     Fill,
+}
+
+/// Verdict of the single (windowed) OTR definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtrAssessment {
+    /// One-minute window ratio (ops / max(fills, 1)).
+    pub ratio: Decimal,
+    /// Ratio above `max_otr` and the enforcement grace count reached.
+    pub breached: bool,
+    /// `Some(ratio)` in the warning zone (above threshold, not above max).
+    pub warning: Option<Decimal>,
 }
 
 /// Statistics and real-time state for an algorithm's OTR.
@@ -156,14 +167,18 @@ impl OtrTracker {
         });
     }
 
-    /// Total order operations (placements + modifications + cancellations).
-    pub fn total_order_operations(&self) -> u64 {
+    /// Day-scoped statistic: total order operations (placements, modifications
+    /// and cancellations) since the last [`reset`](Self::reset). Never used for
+    /// the enforced OTR ratio; only for the enforcement grace count and reporting.
+    pub fn day_order_operations(&self) -> u64 {
         self.orders_placed + self.orders_modified + self.orders_cancelled
     }
 
-    /// Current real-time OTR ratio as Decimal (cumulative).
-    pub fn current_otr(&self) -> Decimal {
-        let ops = Decimal::from(self.total_order_operations());
+    /// Day-scoped statistic: cumulative operations / fills since the last
+    /// [`reset`](Self::reset). **Not** the SEBI OTR: breach, warning and the
+    /// enforced ratio are windowed ([`assess`](Self::assess)).
+    pub fn day_otr(&self) -> Decimal {
+        let ops = Decimal::from(self.day_order_operations());
         let trades = Decimal::from(self.trades_executed.max(1));
         ops / trades
     }
@@ -179,15 +194,55 @@ impl OtrTracker {
         ops / trades
     }
 
-    /// Sliding-window OTR as it would be if one more placement/modification were
-    /// recorded at `now`, plus the cumulative operation count after that event.
-    /// Does not record anything (only evicts expired events), so a refused order
-    /// never counts toward OTR (gap 0014).
-    pub fn prospective_window_otr(&mut self, now: DateTime<Utc>, window_ms: u64) -> (u64, Decimal) {
-        self.evict_expired(now, window_ms);
-        let ops = Decimal::from(self.ops_in_window + 1);
-        let trades = Decimal::from(self.fills_in_window.max(1));
-        (self.total_order_operations() + 1, ops / trades)
+    /// (ops, fills) inside the window ending at `now`, without mutating.
+    fn window_counts(&self, now: DateTime<Utc>, window_ms: u64) -> (u64, u64) {
+        let cutoff = now - chrono::Duration::milliseconds(window_ms as i64);
+        let (mut ops, mut fills) = (self.ops_in_window, self.fills_in_window);
+        for ev in self.events.iter().take_while(|ev| ev.ts < cutoff) {
+            match ev.kind {
+                OrderEventKind::Fill => fills -= 1,
+                _ => ops -= 1,
+            }
+        }
+        (ops, fills)
+    }
+
+    fn assessment(
+        &self,
+        ops_in_window: u64,
+        fills_in_window: u64,
+        day_ops: u64,
+        config: &OtrConfig,
+    ) -> OtrAssessment {
+        let ratio = Decimal::from(ops_in_window) / Decimal::from(fills_in_window.max(1));
+        OtrAssessment {
+            ratio,
+            breached: day_ops >= config.min_orders_before_enforcement && ratio > config.max_otr,
+            warning: (ratio > config.warning_threshold && ratio <= config.max_otr).then_some(ratio),
+        }
+    }
+
+    /// The single OTR definition: SEBI one-minute window ratio at `now`, with the
+    /// breach/warning verdict. Breach needs the day operation count to reach
+    /// `min_orders_before_enforcement` and the windowed ratio to exceed `max_otr`.
+    /// Does not evict (pure read).
+    pub fn assess(&self, now: DateTime<Utc>, config: &OtrConfig) -> OtrAssessment {
+        let (ops, fills) = self.window_counts(now, config.window_1min_ms);
+        self.assessment(ops, fills, self.day_order_operations(), config)
+    }
+
+    /// [`assess`](Self::assess) as it would be if one more placement/modification
+    /// were recorded at `now`. Evicts expired events but records nothing, so a
+    /// refused order never counts toward OTR (gap 0014). This is what the
+    /// engine enforces.
+    pub fn assess_prospective(&mut self, now: DateTime<Utc>, config: &OtrConfig) -> OtrAssessment {
+        self.evict_expired(now, config.window_1min_ms);
+        self.assessment(
+            self.ops_in_window + 1,
+            self.fills_in_window,
+            self.day_order_operations() + 1,
+            config,
+        )
     }
 
     fn evict_expired(&mut self, now: DateTime<Utc>, window_ms: u64) {
@@ -221,23 +276,14 @@ impl OtrTracker {
         self.window_otr(now, config.window_5min_ms)
     }
 
-    /// Check if this algo has breached the OTR threshold (cumulative).
-    pub fn is_breached(&self, config: &OtrConfig) -> bool {
-        if self.total_order_operations() < config.min_orders_before_enforcement {
-            return false;
-        }
-        self.current_otr() > config.max_otr
+    /// True when the windowed (one-minute) OTR at `now` is in breach.
+    pub fn is_breached(&self, now: DateTime<Utc>, config: &OtrConfig) -> bool {
+        self.assess(now, config).breached
     }
 
-    /// Check if this algo is in the warning zone (OTR above warning threshold
-    /// but below max). Returns `Some(warning_ratio)` if in warning zone.
-    pub fn warning_ratio(&self, config: &OtrConfig) -> Option<Decimal> {
-        let otr = self.current_otr();
-        if otr > config.warning_threshold && otr <= config.max_otr {
-            Some(otr)
-        } else {
-            None
-        }
+    /// `Some(windowed ratio)` when above the warning threshold but not above max.
+    pub fn warning_ratio(&self, now: DateTime<Utc>, config: &OtrConfig) -> Option<Decimal> {
+        self.assess(now, config).warning
     }
 
     /// Returns the number of events currently in the ring buffer.

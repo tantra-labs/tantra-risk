@@ -50,8 +50,8 @@ fixed-size circular buffer). Stale events are evicted from the front by
 | `record_order_placement` | `fn record_order_placement(&mut self, ts: DateTime<Utc>)` | Push a `Placement` event. |
 | `record_order_mod_or_cancel` | `fn record_order_mod_or_cancel(&mut self, ts)` | Push a `ModOrCancel` event. |
 | `record_fill` | `fn record_fill(&mut self, ts: DateTime<Utc>)` | Push a `Fill` event. |
-| `total_order_operations` | `fn total_order_operations(&self) -> u64` | `placements + modifications + cancellations`. |
-| `current_otr` | `fn current_otr(&self) -> Decimal` | **Cumulative** ratio: `ops / trades` (trades floor 1). |
+| `day_order_operations` | `fn day_order_operations(&self) -> u64` | `placements + modifications + cancellations`. |
+| `day_otr` | `fn day_otr(&self) -> Decimal` | **Day-statistic only** (never decides breach; use `assess`/`is_breached(now, cfg)`) ratio: `ops / trades` (trades floor 1). |
 | `window_otr` | `fn window_otr(&mut self, now: DateTime<Utc>, window_ms: u64) -> Decimal` | Evicts expired events, then sliding-window ratio. |
 | `window_otr_1min` | `fn window_otr_1min(&mut self, now, config: &OtrConfig) -> Decimal` | Short-term window = `config.window_1min_ms` (the enforced tier). |
 | `window_otr_5min` | `fn window_otr_5min(&mut self, now, config: &OtrConfig) -> Decimal` | Medium-term window = `config.window_5min_ms` (analysis-only; no enforcement path consults it). |

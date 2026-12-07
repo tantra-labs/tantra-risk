@@ -60,7 +60,7 @@ route through `evaluate_core` → `evaluate_core_checks`. Checks execute in sour
 2.5 **SEBI algo registry** — `algo_registry.is_registered_and_active(algo_id)` must pass
     → `RiskRefusal::AlgoNotRegistered`.
 3. **Per-algo 1-min OTR** — records the placement, computes `window_otr_1min(now)`, and
-    once `total_order_operations() >= min_orders_before_enforcement`, a ratio above
+    once `day_order_operations() >= min_orders_before_enforcement`, a ratio above
     `max_otr` trips the per-algo circuit breaker (`halt_algo`) → `RiskRefusal::OtrBreached`.
     A `warning_ratio()` above `warning_threshold` (but ≤ `max_otr`) is logged as a warning.
 3.5 **Per-scrip OTR** — same enforcement on the scrip tracker (keyed by `InstrumentId`)
