@@ -72,8 +72,8 @@ with `GlobalState::Active`, empty trackers, and `RiskLimits::default()` / `OtrCo
 | `check_order_fast(&mut self, algo_id, instrument, side: OrderSide, quantity: Quantity, limit_price: Option<Price>, now) -> Result<(), RiskRefusal>` | Zero-allocation hot path (rule-parity with `evaluate_core_checks`, incl. per-scrip OTR, warning zone, cooldown auto-resume, reduce-only and the price collar). |
 | `check_decision(&mut self, decision: &Decision, now) -> Result<(), RiskRefusal>` | Synchronously check an AI/LLM `Decision` (closed grammar). |
 | `validate_price_band(&self, instrument: &InstrumentId, price: Price) -> Result<(), RiskRefusal>` | Standalone band check (approves when no band is set). |
-| `check_position_concentration(&self, instrument, position_value: Decimal, total_equity: Decimal) -> Result<(), RiskRefusal>` | Single-scrip concentration vs. equity (`limits.max_position_concentration_pct`). |
-| `check_mis_leverage(&self, gross_exposure: Decimal, total_equity: Decimal) -> Result<(), RiskRefusal>` | MIS gross leverage vs. equity (`limits.max_mis_leverage`). |
+| `check_position_concentration(&mut self, instrument, position_value: Decimal, total_equity: Decimal) -> Result<(), RiskRefusal>` | Single-scrip concentration vs. equity (`limits.max_position_concentration_pct`). |
+| `check_mis_leverage(&mut self, gross_exposure: Decimal, total_equity: Decimal) -> Result<(), RiskRefusal>` | MIS gross leverage vs. equity (`limits.max_mis_leverage`). |
 | `suggest_freeze_slices(&self, instrument, quantity: Quantity) -> u32` | Ceiling-division slice count to fit an order under the freeze limit (1 if already within / unset). |
 | `validate_sizing_request(&self, request: &PositionSizingRequest, budget: &RiskBudget) -> Result<(), RiskError>` | Sizing budget gate (rejects on global halt **and** reduce-only, backfills freeze qty, delegates to `sizing_gate`). |
 

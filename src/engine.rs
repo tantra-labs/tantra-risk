@@ -45,6 +45,10 @@ pub struct RiskEngine {
     pub algo_trackers: HashMap<String, OtrTracker>,
     /// Per-scrip OTR trackers
     pub scrip_trackers: HashMap<InstrumentId, OtrTracker>,
+    /// Scrips halted by a per-scrip OTR breach (halt time). Only the scrip is
+    /// refused; the algo's other instruments are unaffected. Cleared at session
+    /// rollover and after `halt_cooldown_ms`.
+    pub scrip_halts: HashMap<InstrumentId, DateTime<Utc>>,
     /// SEBI Algo ID registry for registered/active algo validation.
     pub algo_registry: AlgoIdRegistry,
     /// Refusal counters by rule name
@@ -100,6 +104,7 @@ impl Default for RiskEngine {
             algo_states: HashMap::new(),
             algo_trackers: HashMap::new(),
             scrip_trackers: HashMap::new(),
+            scrip_halts: HashMap::new(),
             algo_registry: AlgoIdRegistry::new(),
             refusal_counts: HashMap::new(),
             cumulative_turnover: HashMap::new(),
@@ -128,6 +133,7 @@ impl RiskEngine {
             algo_states: HashMap::new(),
             algo_trackers: HashMap::new(),
             scrip_trackers: HashMap::new(),
+            scrip_halts: HashMap::new(),
             algo_registry: AlgoIdRegistry::new(),
             refusal_counts: HashMap::new(),
             cumulative_turnover: HashMap::new(),
@@ -285,6 +291,17 @@ impl RiskEngine {
         for id in ids {
             self.resume_algo(&id);
         }
+        self.scrip_halts.clear();
+    }
+
+    /// Resume one scrip halted by a per-scrip OTR breach.
+    pub fn resume_scrip(&mut self, instrument: &InstrumentId) {
+        self.scrip_halts.remove(instrument);
+    }
+
+    /// Whether the scrip is halted by a per-scrip OTR breach.
+    pub fn is_scrip_halted(&self, instrument: &InstrumentId) -> bool {
+        self.scrip_halts.contains_key(instrument)
     }
 
     /// Update or register a scrip-wise price band.
@@ -704,6 +721,7 @@ impl RiskEngine {
         self.order_history.clear();
         self.algo_trackers.values_mut().for_each(OtrTracker::reset);
         self.scrip_trackers.values_mut().for_each(OtrTracker::reset);
+        self.scrip_halts.clear();
         self.session_day = Some(day);
         true
     }
@@ -731,9 +749,15 @@ impl RiskEngine {
     }
 
     /// Record a risk refusal occurrence for metrics.
-    pub fn record_refusal(&mut self, refusal: &RiskRefusal) {
+    fn record_refusal(&mut self, refusal: &RiskRefusal) {
         let rule = refusal.rule();
         *self.refusal_counts.entry(rule.to_string()).or_insert(0) += 1;
+    }
+
+    /// Single refusal path: count the refusal by rule and hand it back.
+    fn refuse(&mut self, refusal: RiskRefusal) -> RiskRefusal {
+        self.record_refusal(&refusal);
+        refusal
     }
 
     /// Returns the current OTR for a specific algo ID.
@@ -783,8 +807,7 @@ impl RiskEngine {
             let refusal = RiskRefusal::InvalidOrder {
                 error: e.to_string(),
             };
-            self.record_refusal(&refusal);
-            return Err(refusal);
+            return Err(self.refuse(refusal));
         }
 
         match decision {
@@ -802,8 +825,7 @@ impl RiskEngine {
                         let r = RiskRefusal::InvalidOrder {
                             error: e.to_string(),
                         };
-                        self.record_refusal(&r);
-                        return Err(r);
+                        return Err(self.refuse(r));
                     }
                 };
                 self.evaluate_core(algo_id, &inst, *side, *qty, *price_limit, now, None, false)
@@ -846,16 +868,17 @@ impl RiskEngine {
                     let r = RiskRefusal::InvalidOrder {
                         error: "modify must change price or quantity".to_string(),
                     };
-                    self.record_refusal(&r);
-                    return Err(r);
+                    return Err(self.refuse(r));
                 }
+                // Pure checks first; OTR is recorded only on approval (gap 0014).
                 self.check_gate_state(algo_id, GateOp::Modify, now)?;
-                self.check_otr(algo_id, instrument, GateOp::Modify, now)?;
                 if let Err(r) = self.check_modify_reference(instrument, *new_qty, *new_price, now) {
-                    self.record_refusal(&r);
-                    return Err(r);
+                    return Err(self.refuse(r));
                 }
-                self.check_daily_loss(algo_id, now)
+                self.check_daily_loss(algo_id, now)?;
+                self.check_otr(algo_id, instrument, now, true)?;
+                self.commit_otr(algo_id, instrument, GateOp::Modify, now);
+                Ok(())
             }
         }
     }
@@ -913,7 +936,7 @@ impl RiskEngine {
             let refusal = RiskRefusal::InvalidOrder {
                 error: "algo_id cannot be empty".to_string(),
             };
-            self.record_refusal(&refusal);
+            let refusal = self.refuse(refusal);
             let metrics = crate::metrics::global_metrics();
             metrics.record_order_evaluated(order.algo_id.as_str(), false);
             metrics.record_breach(order.algo_id.as_str(), refusal.rule());
@@ -923,7 +946,7 @@ impl RiskEngine {
             let refusal = RiskRefusal::InvalidOrder {
                 error: "quantity must be strictly positive".to_string(),
             };
-            self.record_refusal(&refusal);
+            let refusal = self.refuse(refusal);
             let metrics = crate::metrics::global_metrics();
             metrics.record_order_evaluated(order.algo_id.as_str(), false);
             metrics.record_breach(order.algo_id.as_str(), refusal.rule());
@@ -990,14 +1013,20 @@ impl RiskEngine {
         };
         let _enter = span.enter();
 
+        let op = if reduces_position {
+            GateOp::PlaceReducing
+        } else {
+            GateOp::Place(side)
+        };
         let result = self.evaluate_core_checks(
             algo_id,
             instrument,
+            op,
             side,
             quantity,
             limit_price,
             now,
-            reduces_position,
+            true,
         );
 
         let duration_secs = start_time.elapsed().as_secs_f64();
@@ -1224,69 +1253,75 @@ impl RiskEngine {
         Ok(())
     }
 
-    /// Internal evaluation checks for evaluate_core.
+    /// Shared check pipeline for both [`Self::check_order`] and
+    /// [`Self::check_order_fast`] (gap 0014).
+    ///
+    /// Order: gate state, reference rules, daily loss, order-rate window, then
+    /// OTR. Nothing is recorded until every check passed: the OTR trackers and the
+    /// rate window are mutated only on approval, so a refused order never counts
+    /// toward OTR (SEBI OTR counts orders sent to the exchange). Modifications and
+    /// cancellations are recorded when they pass their own gate.
     #[allow(clippy::too_many_arguments)]
     fn evaluate_core_checks(
         &mut self,
         algo_id: &str,
         instrument: &InstrumentId,
+        op: GateOp,
         side: OrderSide,
         quantity: Quantity,
         limit_price: Option<Price>,
         now: DateTime<Utc>,
-        reduces_position: bool,
+        emit_metrics: bool,
     ) -> Result<(), RiskRefusal> {
-        let op = if reduces_position {
-            GateOp::PlaceReducing
-        } else {
-            GateOp::Place(side)
-        };
         // 1-2.5. Kill-switch, reduce-only, market circuit, algo halt, algo registry.
         self.check_gate_state(algo_id, op, now)?;
 
-        // 3-3.5. Algo and per-scrip OTR (records the placement).
-        self.check_otr(algo_id, instrument, op, now)?;
-
         // 4-6. Reference-data rules: staleness, price band, market collar,
-        //      max quantity, freeze limit, max notional (shared by both pipelines).
+        //      max quantity, freeze limit, max notional.
         if let Err(r) = self.check_reference_rules(instrument, side, quantity, limit_price, now) {
-            self.record_refusal(&r);
-            return Err(r);
+            return Err(self.refuse(r));
         }
 
         // 7. Maximum Daily Loss Check
         self.check_daily_loss(algo_id, now)?;
 
-        // 8. Order Rate Limit Check (Sliding Event-Time Window)
-        if let Some(rate_limit) = self.limits.order_rate_limit {
-            let window_duration = chrono::Duration::milliseconds(rate_limit.window_ms as i64);
-            let cutoff = now - window_duration;
+        // 8. Order Rate Limit Check (read-only here; recorded on approval below)
+        self.check_order_rate(now)?;
 
-            // Evict expired entries
-            while let Some(front) = self.order_history.front() {
-                if *front < cutoff {
-                    self.order_history.pop_front();
-                } else {
-                    break;
-                }
-            }
+        // 3-3.5. Algo and per-scrip OTR (prospective: includes this order, records nothing).
+        self.check_otr(algo_id, instrument, now, emit_metrics)?;
 
-            if self.order_history.len() >= rate_limit.max_orders as usize {
-                let r = RiskRefusal::OrderRateExceeded {
-                    count: self.order_history.len() as u32,
-                    limit: rate_limit.max_orders,
-                    window_ms: rate_limit.window_ms,
-                };
-                self.record_refusal(&r);
-                return Err(r);
-            }
+        // Approved: commit side effects.
+        self.commit_otr(algo_id, instrument, op, now);
+        if self.limits.order_rate_limit.is_some() {
             // Only tracked when a rate limit exists, so the deque stays empty otherwise.
             self.order_history.push_back(now);
         }
+        Ok(())
+    }
 
-        // All checks passed! Record order in rate limiter only
-        // (algo and scrip trackers already recorded before their respective checks)
-
+    /// Step 8: sliding event-time order-rate window. Evicts expired timestamps
+    /// (not state a refusal could inflate) and refuses when full; never records.
+    fn check_order_rate(&mut self, now: DateTime<Utc>) -> Result<(), RiskRefusal> {
+        let Some(rate_limit) = self.limits.order_rate_limit else {
+            return Ok(());
+        };
+        let cutoff = now - chrono::Duration::milliseconds(rate_limit.window_ms as i64);
+        while let Some(front) = self.order_history.front() {
+            if *front < cutoff {
+                self.order_history.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.order_history.len() >= rate_limit.max_orders as usize {
+            let r = RiskRefusal::OrderRateExceeded {
+                count: self.order_history.len() as u32,
+                limit: rate_limit.max_orders,
+                window_ms: rate_limit.window_ms,
+            };
+            return Err(self.refuse(r));
+        }
         Ok(())
     }
 
@@ -1303,8 +1338,7 @@ impl RiskEngine {
             let r = RiskRefusal::GlobalHalted {
                 reason: reason.clone(),
             };
-            self.record_refusal(&r);
-            return Err(r);
+            return Err(self.refuse(r));
         }
 
         // 1.25 Reduce-Only Mode Check
@@ -1329,8 +1363,7 @@ impl RiskEngine {
                 let r = RiskRefusal::ReduceOnlyViolation {
                     details: details.to_string(),
                 };
-                self.record_refusal(&r);
-                return Err(r);
+                return Err(self.refuse(r));
             }
         }
 
@@ -1343,8 +1376,7 @@ impl RiskEngine {
                         stage_pct: circuit.stage_pct,
                         resume_at: Some(resume),
                     };
-                    self.record_refusal(&r);
-                    return Err(r);
+                    return Err(self.refuse(r));
                 }
                 None => {
                     let r = RiskRefusal::MarketCircuitHalt {
@@ -1352,8 +1384,7 @@ impl RiskEngine {
                         stage_pct: circuit.stage_pct,
                         resume_at: None,
                     };
-                    self.record_refusal(&r);
-                    return Err(r);
+                    return Err(self.refuse(r));
                 }
                 _ => {} // cooling-off period has passed
             }
@@ -1373,16 +1404,14 @@ impl RiskEngine {
                         algo_id: algo_id.to_string(),
                         reason: reason.clone(),
                     };
-                    self.record_refusal(&r);
-                    return Err(r);
+                    return Err(self.refuse(r));
                 }
             } else {
                 let r = RiskRefusal::AlgoHalted {
                     algo_id: algo_id.to_string(),
                     reason: reason.clone(),
                 };
-                self.record_refusal(&r);
-                return Err(r);
+                return Err(self.refuse(r));
             }
         }
 
@@ -1392,106 +1421,144 @@ impl RiskEngine {
                 algo_id: algo_id.to_string(),
                 reason,
             };
-            self.record_refusal(&r);
-            return Err(r);
+            return Err(self.refuse(r));
         }
 
         Ok(())
     }
 
-    /// Steps 3-3.5: algo and per-scrip sliding-window OTR. Records the operation
-    /// (placement or modification) before checking, and trips the algo halt on breach.
+    /// Steps 3-3.5: algo and per-scrip sliding-window OTR, evaluated
+    /// prospectively (the order under check counts) without recording it; see
+    /// [`Self::commit_otr`]. An algo breach halts the algo; a scrip breach halts
+    /// only that scrip (`scrip_halts`). OTR counts placements, modifications and
+    /// cancellations that passed the gate, never locally refused orders.
     fn check_otr(
         &mut self,
         algo_id: &str,
         instrument: &InstrumentId,
-        op: GateOp,
         now: DateTime<Utc>,
+        emit_metrics: bool,
     ) -> Result<(), RiskRefusal> {
         if let Err(r) = self.check_tracker_capacity(algo_id, instrument, now) {
-            self.record_refusal(&r);
-            return Err(r);
+            return Err(self.refuse(r));
+        }
+        let window_ms = self.otr_config.window_1min_ms;
+        let min_ops = self.otr_config.min_orders_before_enforcement;
+        let max_otr = self.otr_config.max_otr;
+
+        // 3.5a Scrip already halted by a prior breach (auto-resume after cooldown).
+        if let Some(halted_at) = self.scrip_halts.get(instrument).copied() {
+            let cooled = self.otr_config.halt_cooldown_ms > 0
+                && now
+                    >= halted_at
+                        + chrono::Duration::milliseconds(self.otr_config.halt_cooldown_ms as i64);
+            if cooled {
+                self.scrip_halts.remove(instrument);
+            } else {
+                let current_otr = self
+                    .scrip_trackers
+                    .get(instrument)
+                    .map(|t| t.current_otr())
+                    .unwrap_or(Decimal::ZERO);
+                return Err(self.refuse(RiskRefusal::ScripOtrBreached {
+                    instrument: instrument.clone(),
+                    current_otr,
+                    max_otr,
+                }));
+            }
         }
 
-        // 3. SEBI Order-to-Trade Ratio Check
-        let tracker = self.algo_trackers.entry(algo_id.to_string()).or_default();
-
-        // Record this order placement before checking OTR
-        match op {
-            GateOp::Place(_) | GateOp::PlaceReducing => tracker.record_order_placement(now),
-            GateOp::Modify => tracker.record_order_modification(now),
+        // 3. SEBI Order-to-Trade Ratio Check (algo)
+        let (ops_after, window_otr) = match self.algo_trackers.get_mut(algo_id) {
+            Some(t) => t.prospective_window_otr(now, window_ms),
+            None => (1, Decimal::ONE),
+        };
+        if emit_metrics {
+            crate::metrics::global_metrics().set_otr_ratio(
+                algo_id,
+                "*",
+                window_otr.to_f64().unwrap_or(0.0),
+            );
         }
-
-        // Check sliding-window OTR over the configured short-term window
-        let window_otr = tracker.window_otr(now, self.otr_config.window_1min_ms);
-        crate::metrics::global_metrics().set_otr_ratio(
-            algo_id,
-            "*",
-            window_otr.to_f64().unwrap_or(0.0),
-        );
-        if tracker.total_order_operations() >= self.otr_config.min_orders_before_enforcement
-            && window_otr > self.otr_config.max_otr
-        {
-            // Automatically trip circuit breaker for this algo
+        if ops_after >= min_ops && window_otr > max_otr {
             self.halt_algo_for_breach(
                 algo_id,
                 format!("Automatic circuit breaker: 1-min OTR breached (ratio: {window_otr})"),
                 now,
             );
-            let r = RiskRefusal::OtrBreached {
+            return Err(self.refuse(RiskRefusal::OtrBreached {
                 algo_id: algo_id.to_string(),
                 current_otr: window_otr,
-                max_otr: self.otr_config.max_otr,
-            };
-            self.record_refusal(&r);
-            return Err(r);
+                max_otr,
+            }));
         }
-
-        // Check warning zone (pre-recording ratio)
-        if let Some(warning) = tracker.warning_ratio(&self.otr_config) {
-            tracing::warn!(
-                "Algo '{algo_id}' OTR in warning zone: {warning} > {}",
-                self.otr_config.warning_threshold
-            );
+        if let Some(t) = self.algo_trackers.get(algo_id) {
+            if let Some(warning) = t.warning_ratio(&self.otr_config) {
+                tracing::warn!(
+                    "Algo '{algo_id}' OTR in warning zone: {warning} > {}",
+                    self.otr_config.warning_threshold
+                );
+            }
         }
 
         // 3.5 Per-Scrip OTR Circuit Breaker (SEBI scrip-level OTR limits)
-        let scrip_tracker = self.scrip_trackers.entry(instrument.clone()).or_default();
-
-        // Record this order placement before checking scrip OTR
-        match op {
-            GateOp::Place(_) | GateOp::PlaceReducing => scrip_tracker.record_order_placement(now),
-            GateOp::Modify => scrip_tracker.record_order_modification(now),
-        }
-
-        let scrip_window_otr = scrip_tracker.window_otr(now, self.otr_config.window_1min_ms);
-        crate::metrics::global_metrics().set_otr_ratio(
-            algo_id,
-            instrument.symbol(),
-            scrip_window_otr.to_f64().unwrap_or(0.0),
-        );
-        if scrip_tracker.total_order_operations() >= self.otr_config.min_orders_before_enforcement
-            && scrip_window_otr > self.otr_config.max_otr
-        {
-            // Automatically halt trading on this scrip
-            self.halt_algo_for_breach(
+        let (scrip_ops_after, scrip_window_otr) = match self.scrip_trackers.get_mut(instrument) {
+            Some(t) => t.prospective_window_otr(now, window_ms),
+            None => (1, Decimal::ONE),
+        };
+        if emit_metrics {
+            crate::metrics::global_metrics().set_otr_ratio(
                 algo_id,
-                format!(
-                    "Scrip OTR breached for {} (ratio: {scrip_window_otr})",
-                    instrument.symbol()
-                ),
-                now,
+                instrument.symbol(),
+                scrip_window_otr.to_f64().unwrap_or(0.0),
             );
-            let r = RiskRefusal::ScripOtrBreached {
+        }
+        if scrip_ops_after >= min_ops && scrip_window_otr > max_otr {
+            tracing::warn!(
+                "Scrip OTR breached for {} (ratio: {scrip_window_otr}); halting scrip",
+                instrument.symbol()
+            );
+            self.scrip_halts.insert(instrument.clone(), now);
+            return Err(self.refuse(RiskRefusal::ScripOtrBreached {
                 instrument: instrument.clone(),
                 current_otr: scrip_window_otr,
-                max_otr: self.otr_config.max_otr,
-            };
-            self.record_refusal(&r);
-            return Err(r);
+                max_otr,
+            }));
         }
 
         Ok(())
+    }
+
+    /// Record an approved placement/modification on the algo and scrip trackers.
+    /// Capacity was verified by [`Self::check_tracker_capacity`]; allocates only
+    /// the first time an algo or scrip is seen.
+    fn commit_otr(
+        &mut self,
+        algo_id: &str,
+        instrument: &InstrumentId,
+        op: GateOp,
+        now: DateTime<Utc>,
+    ) {
+        let record = |t: &mut OtrTracker| match op {
+            GateOp::Place(_) | GateOp::PlaceReducing => t.record_order_placement(now),
+            GateOp::Modify => t.record_order_modification(now),
+        };
+        match self.algo_trackers.get_mut(algo_id) {
+            Some(t) => record(t),
+            None => {
+                let mut t = OtrTracker::new();
+                record(&mut t);
+                self.algo_trackers.insert(algo_id.to_string(), t);
+            }
+        }
+        match self.scrip_trackers.get_mut(instrument) {
+            Some(t) => record(t),
+            None => {
+                let mut t = OtrTracker::new();
+                record(&mut t);
+                self.scrip_trackers.insert(instrument.clone(), t);
+            }
+        }
     }
 
     /// Per-algo daily loss limit; a breach halts only that algo.
@@ -1516,8 +1583,7 @@ impl RiskEngine {
                     current_loss: loss,
                     limit,
                 };
-                self.record_refusal(&r);
-                return Err(r);
+                return Err(self.refuse(r));
             }
         }
         Ok(())
@@ -1541,8 +1607,7 @@ impl RiskEngine {
                     current_loss: self.daily_loss,
                     limit: max_loss,
                 };
-                self.record_refusal(&r);
-                return Err(r);
+                return Err(self.refuse(r));
             }
         }
 
@@ -1588,6 +1653,7 @@ impl RiskEngine {
         result
     }
 
+    /// Zero-allocation approve path: the shared pipeline without metrics gauges.
     fn check_order_fast_checks(
         &mut self,
         algo_id: &str,
@@ -1597,223 +1663,16 @@ impl RiskEngine {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
-        // 1. Global Kill-Switch Check
-        if let GlobalState::Halted { reason, .. } = &self.global_state {
-            let r = RiskRefusal::GlobalHalted {
-                reason: reason.clone(),
-            };
-            self.record_refusal(&r);
-            return Err(r);
-        }
-
-        // 1.25 Reduce-Only Mode Check (parity with evaluate_core_checks)
-        if self.global_state == GlobalState::ReduceOnly && side == OrderSide::Buy {
-            let r = RiskRefusal::ReduceOnlyViolation {
-                details: "platform is reduce-only; BUY (order-opening) orders are not permitted"
-                    .to_string(),
-            };
-            self.record_refusal(&r);
-            return Err(r);
-        }
-
-        // 1.5 Market-Wide Index Circuit Breaker Check
-        if let Some(circuit) = &self.market_circuit {
-            match circuit.resume_at {
-                Some(resume) if now < resume => {
-                    let r = RiskRefusal::MarketCircuitHalt {
-                        index_symbol: circuit.index_symbol.clone(),
-                        stage_pct: circuit.stage_pct,
-                        resume_at: Some(resume),
-                    };
-                    self.record_refusal(&r);
-                    return Err(r);
-                }
-                None => {
-                    let r = RiskRefusal::MarketCircuitHalt {
-                        index_symbol: circuit.index_symbol.clone(),
-                        stage_pct: circuit.stage_pct,
-                        resume_at: None,
-                    };
-                    self.record_refusal(&r);
-                    return Err(r);
-                }
-                _ => {} // cooling-off period has passed
-            }
-        }
-
-        // 2. Per-Algo ID Halt Check (get() - no allocation; cooldown auto-resume
-        //    parity with evaluate_core_checks)
-        if let Some(AlgoState::Halted { reason, halted_at }) = self.algo_states.get(algo_id) {
-            // Auto-resume if cooldown period has expired
-            if self.otr_config.halt_cooldown_ms > 0 {
-                let cooldown =
-                    chrono::Duration::milliseconds(self.otr_config.halt_cooldown_ms as i64);
-                if now >= *halted_at + cooldown {
-                    self.resume_algo(algo_id);
-                    tracing::info!("Auto-resumed algo '{algo_id}' after OTR cooldown period");
-                } else {
-                    let r = RiskRefusal::AlgoHalted {
-                        algo_id: algo_id.to_string(),
-                        reason: reason.clone(),
-                    };
-                    self.record_refusal(&r);
-                    return Err(r);
-                }
-            } else {
-                let r = RiskRefusal::AlgoHalted {
-                    algo_id: algo_id.to_string(),
-                    reason: reason.clone(),
-                };
-                self.record_refusal(&r);
-                return Err(r);
-            }
-        }
-
-        // 2.5 SEBI Algo ID Registry Check (get() - no allocation)
-        if let Err(reason) = self.algo_registry.is_registered_and_active(algo_id) {
-            let r = RiskRefusal::AlgoNotRegistered {
-                algo_id: algo_id.to_string(),
-                reason,
-            };
-            self.record_refusal(&r);
-            return Err(r);
-        }
-
-        if let Err(r) = self.check_tracker_capacity(algo_id, instrument, now) {
-            self.record_refusal(&r);
-            return Err(r);
-        }
-
-        // 3. SEBI Order-to-Trade Ratio Check (get() - no allocation)
-        let tracker = match self.algo_trackers.get_mut(algo_id) {
-            Some(t) => t,
-            None => {
-                // Algo not pre-registered - track it anyway
-                self.algo_trackers
-                    .insert(algo_id.to_string(), OtrTracker::new());
-                self.algo_trackers.get_mut(algo_id).unwrap()
-            }
-        };
-        tracker.record_order_placement(now);
-
-        // Check sliding-window OTR over the configured short-term window
-        let window_otr = tracker.window_otr(now, self.otr_config.window_1min_ms);
-        if tracker.total_order_operations() >= self.otr_config.min_orders_before_enforcement
-            && window_otr > self.otr_config.max_otr
-        {
-            self.halt_algo_for_breach(
-                algo_id,
-                format!("Automatic circuit breaker: 1-min OTR breached (ratio: {window_otr})"),
-                now,
-            );
-            let r = RiskRefusal::OtrBreached {
-                algo_id: algo_id.to_string(),
-                current_otr: window_otr,
-                max_otr: self.otr_config.max_otr,
-            };
-            self.record_refusal(&r);
-            return Err(r);
-        }
-
-        // Check warning zone (parity with evaluate_core_checks)
-        if let Some(warning) = tracker.warning_ratio(&self.otr_config) {
-            tracing::warn!(
-                "Algo '{algo_id}' OTR in warning zone: {warning} > {}",
-                self.otr_config.warning_threshold
-            );
-        }
-
-        // 3.5 Per-Scrip OTR Circuit Breaker (parity with evaluate_core_checks:
-        //     record-and-check BEFORE approval so a breaching scrip is refused)
-        let scrip_tracker = match self.scrip_trackers.get_mut(instrument) {
-            Some(t) => t,
-            None => {
-                self.scrip_trackers
-                    .insert(instrument.clone(), OtrTracker::new());
-                self.scrip_trackers.get_mut(instrument).unwrap()
-            }
-        };
-        scrip_tracker.record_order_placement(now);
-
-        let scrip_window_otr = scrip_tracker.window_otr(now, self.otr_config.window_1min_ms);
-        if scrip_tracker.total_order_operations() >= self.otr_config.min_orders_before_enforcement
-            && scrip_window_otr > self.otr_config.max_otr
-        {
-            // Automatically halt trading on this scrip
-            self.halt_algo_for_breach(
-                algo_id,
-                format!(
-                    "Scrip OTR breached for {} (ratio: {scrip_window_otr})",
-                    instrument.symbol()
-                ),
-                now,
-            );
-            let r = RiskRefusal::ScripOtrBreached {
-                instrument: instrument.clone(),
-                current_otr: scrip_window_otr,
-                max_otr: self.otr_config.max_otr,
-            };
-            self.record_refusal(&r);
-            return Err(r);
-        }
-
-        // 4-6. Reference-data rules: staleness, price band, market collar,
-        //      max quantity, freeze limit, max notional (shared by both pipelines).
-        if let Err(r) = self.check_reference_rules(instrument, side, quantity, limit_price, now) {
-            self.record_refusal(&r);
-            return Err(r);
-        }
-
-        // 7. Maximum Daily Loss Check
-        self.check_algo_daily_loss(algo_id, now)?;
-        if let Some(max_loss) = self.limits.max_daily_loss {
-            if self.daily_loss >= max_loss {
-                self.halt_global_for_breach(
-                    format!(
-                        "Daily loss limit breached: {} INR >= {} INR limit",
-                        self.daily_loss, max_loss
-                    ),
-                    now,
-                );
-                let r = RiskRefusal::DailyLossExceeded {
-                    current_loss: self.daily_loss,
-                    limit: max_loss,
-                };
-                self.record_refusal(&r);
-                return Err(r);
-            }
-        }
-
-        // 8. Order Rate Limit Check (Sliding Event-Time Window)
-        if let Some(rate_limit) = self.limits.order_rate_limit {
-            let window_duration = chrono::Duration::milliseconds(rate_limit.window_ms as i64);
-            let cutoff = now - window_duration;
-
-            while let Some(front) = self.order_history.front() {
-                if *front < cutoff {
-                    self.order_history.pop_front();
-                } else {
-                    break;
-                }
-            }
-
-            if self.order_history.len() >= rate_limit.max_orders as usize {
-                let r = RiskRefusal::OrderRateExceeded {
-                    count: self.order_history.len() as u32,
-                    limit: rate_limit.max_orders,
-                    window_ms: rate_limit.window_ms,
-                };
-                self.record_refusal(&r);
-                return Err(r);
-            }
-            // Only tracked when a rate limit exists, so the deque stays empty otherwise.
-            self.order_history.push_back(now);
-        }
-
-        // All checks passed! Record order in rate limiter only (algo and scrip
-        // trackers were already recorded before their respective OTR checks).
-
-        Ok(())
+        self.evaluate_core_checks(
+            algo_id,
+            instrument,
+            GateOp::Place(side),
+            side,
+            quantity,
+            limit_price,
+            now,
+            false,
+        )
     }
 
     /// Check single-scrip position concentration against portfolio equity.
@@ -1823,7 +1682,7 @@ impl RiskEngine {
     /// Returns `Err(RiskRefusal::PositionConcentrationExceeded)` if the limit
     /// is breached.
     pub fn check_position_concentration(
-        &self,
+        &mut self,
         instrument: &InstrumentId,
         position_value: Decimal,
         total_equity: Decimal,
@@ -1831,10 +1690,11 @@ impl RiskEngine {
         if let Some(max_pct) = self.limits.max_position_concentration_pct {
             if total_equity <= Decimal::ZERO {
                 if self.limits.strictness.is_fail_closed() {
-                    return Err(RiskRefusal::MissingReferenceData {
+                    let r = RiskRefusal::MissingReferenceData {
                         instrument: Some(instrument.clone()),
                         field: ReferenceField::TotalEquity,
-                    });
+                    };
+                    return Err(self.refuse(r));
                 }
             } else {
                 let concentration = (position_value / total_equity) * Decimal::from(100);
@@ -1845,7 +1705,7 @@ impl RiskEngine {
                         total_equity,
                         max_pct,
                     };
-                    return Err(r);
+                    return Err(self.refuse(r));
                 }
             }
         }
@@ -1860,11 +1720,10 @@ impl RiskEngine {
     /// Returns `Ok(1)` if no freeze limit exists or the order is within the limit.
     pub fn suggest_freeze_slices(&self, instrument: &InstrumentId, quantity: Quantity) -> u32 {
         if let Some(freeze_qty) = self.limits.freeze_limits.get(instrument) {
-            if quantity.value() > freeze_qty.value() {
-                // Ceiling division: ceil(quantity / freeze_qty)
-                let slices =
-                    (quantity.value() + freeze_qty.value() - Decimal::ONE) / freeze_qty.value();
-                return slices.to_i32().unwrap_or(i32::MAX).max(1) as u32;
+            if freeze_qty.value() > Decimal::ZERO && quantity.value() > freeze_qty.value() {
+                // Decimal ceiling division: ceil(quantity / freeze_qty).
+                let slices = (quantity.value() / freeze_qty.value()).ceil();
+                return slices.to_u32().unwrap_or(u32::MAX).max(1);
             }
         }
         1
@@ -1876,17 +1735,18 @@ impl RiskEngine {
     /// exposure is within the allowed leverage multiple of total equity.
     /// Returns `Err(RiskRefusal::MisLeverageExceeded)` if the limit is breached.
     pub fn check_mis_leverage(
-        &self,
+        &mut self,
         gross_exposure: Decimal,
         total_equity: Decimal,
     ) -> Result<(), RiskRefusal> {
         if let Some(max_leverage) = self.limits.max_mis_leverage {
             if total_equity <= Decimal::ZERO {
                 if self.limits.strictness.is_fail_closed() {
-                    return Err(RiskRefusal::MissingReferenceData {
+                    let r = RiskRefusal::MissingReferenceData {
                         instrument: None,
                         field: ReferenceField::TotalEquity,
-                    });
+                    };
+                    return Err(self.refuse(r));
                 }
             } else {
                 let leverage = gross_exposure / total_equity;
@@ -1896,7 +1756,7 @@ impl RiskEngine {
                         total_equity,
                         max_leverage,
                     };
-                    return Err(r);
+                    return Err(self.refuse(r));
                 }
             }
         }
@@ -1948,7 +1808,8 @@ impl RiskEngine {
         &mut self,
         plan: &tantra_core::trade_plan::TradePlan,
         reference: Price,
-        now: DateTime<Utc>,
+        // Kept for public API stability (callers in other repos pass it); currently unused.
+        _now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         let collar_bps = self.limits.price_collar_bps.map(Decimal::from);
         let result = validate_trade_plan(
@@ -1959,11 +1820,7 @@ impl RiskEngine {
             collar_bps,
             &self.stop_protection,
         );
-        if let Err(refusal) = &result {
-            self.record_refusal(refusal);
-        }
-        let _ = now;
-        result
+        result.map_err(|r| self.refuse(r))
     }
 
     /// Synchronously validate a trailing-stop update (no-widening TSL rule).
@@ -1977,10 +1834,7 @@ impl RiskEngine {
         new_stop: Price,
     ) -> Result<(), RiskRefusal> {
         let result = validate_stop_update(side, current_stop, new_stop);
-        if let Err(refusal) = &result {
-            self.record_refusal(refusal);
-        }
-        result
+        result.map_err(|r| self.refuse(r))
     }
 
     /// Non-bypassable options suitability check shared by agent research tools
@@ -2019,10 +1873,7 @@ impl RiskEngine {
                 },
             }
         };
-        if let Err(refusal) = &outcome {
-            self.record_refusal(refusal);
-        }
-        outcome
+        outcome.map_err(|r| self.refuse(r))
     }
 
     /// Portfolio accumulation gate shared by research proposals and pre-trade staging (gap 0017).
@@ -2041,10 +1892,7 @@ impl RiskEngine {
         } else {
             evaluate_concentration(input, limits)
         };
-        if let Err(refusal) = &outcome {
-            self.record_refusal(refusal);
-        }
-        outcome
+        outcome.map_err(|r| self.refuse(r))
     }
 }
 

@@ -295,7 +295,7 @@ fn unconfigured_refuses_everything() {
 
 #[test]
 fn equity_missing_refusals_carry_field() {
-    let e = engine(RiskLimits {
+    let mut e = engine(RiskLimits {
         max_position_concentration_pct: Some(Decimal::from(10)),
         max_mis_leverage: Some(Decimal::from(5)),
         ..Default::default()

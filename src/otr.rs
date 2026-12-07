@@ -173,9 +173,25 @@ impl OtrTracker {
     /// Evicts events older than `window_ms` from the ring buffer and computes
     /// the OTR ratio over events within the window.
     pub fn window_otr(&mut self, now: DateTime<Utc>, window_ms: u64) -> Decimal {
-        let cutoff = now - chrono::Duration::milliseconds(window_ms as i64);
+        self.evict_expired(now, window_ms);
+        let ops = Decimal::from(self.ops_in_window);
+        let trades = Decimal::from(self.fills_in_window.max(1));
+        ops / trades
+    }
 
-        // Evict expired events from the front of the deque
+    /// Sliding-window OTR as it would be if one more placement/modification were
+    /// recorded at `now`, plus the cumulative operation count after that event.
+    /// Does not record anything (only evicts expired events), so a refused order
+    /// never counts toward OTR (gap 0014).
+    pub fn prospective_window_otr(&mut self, now: DateTime<Utc>, window_ms: u64) -> (u64, Decimal) {
+        self.evict_expired(now, window_ms);
+        let ops = Decimal::from(self.ops_in_window + 1);
+        let trades = Decimal::from(self.fills_in_window.max(1));
+        (self.total_order_operations() + 1, ops / trades)
+    }
+
+    fn evict_expired(&mut self, now: DateTime<Utc>, window_ms: u64) {
+        let cutoff = now - chrono::Duration::milliseconds(window_ms as i64);
         while let Some(front) = self.events.front() {
             if front.ts < cutoff {
                 match front.kind {
@@ -187,10 +203,6 @@ impl OtrTracker {
                 break;
             }
         }
-
-        let ops = Decimal::from(self.ops_in_window);
-        let trades = Decimal::from(self.fills_in_window.max(1));
-        ops / trades
     }
 
     /// OTR over the short-term sliding window configured by
