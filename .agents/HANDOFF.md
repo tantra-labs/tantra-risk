@@ -1,22 +1,13 @@
 # HANDOFF — tantra-risk
 
-**Status**: Plan 0004 implemented 2026-11-28 (gap 0016 `86f765d`, gap 0017 `191ee34`); gaps 0006/0007
-closed earlier; plan 0003 (design review 2026-11) gaps 0008–0015 open.
-**Date**: 2026-11-28 · Repo: `tantra-risk` · Branch: `main`
+**Status**: Wave 1 slice (root plan `0000`) 2026-12-07: gaps 0013, 0014, 0016 closed; 0009, 0011, 0012, 0015 partially done (see below). `make prod` green.
+**Date**: 2026-12-07 · Repo: `tantra-risk` · Branch: `main`
 
 ## Phase / Slice Status
 
-- **Gap 0006** (`9bfb3c2`): `RiskLimits::strictness` (`FailClosed` default / `Permissive`),
-  `max_reference_age_ms`, `MissingReferenceData` / `StaleReferenceData`, `RiskEngine::unconfigured()`,
-  one shared reference-rules helper for `check_order` + `check_order_fast`. Needs tantra-core
-  `PriceBand::as_of` (`b2cef47`).
-- **Gap 0007** (`3408d9d`): `ModifyOrder` runs gate state, OTR (as a modification), band on `new_price`,
-  max qty/freeze/notional on `new_qty`, daily loss; no-op modify refused; cancels always allowed.
-  `evaluate_core_checks` / `check_reference_rules` are now composed of reusable private helpers.
-- **Plan 0004** (root plan 0024 Phase 1 L1): `OptionsSuitabilityGate` (`86f765d`) and
-  `PortfolioConcentrationGate` + `ToolRiskHint::{LocalWrite, ExternalSideEffect}` / `McpToolAnnotations` (`191ee34`).
-  Entry points `RiskEngine::check_options_suitability` / `check_portfolio_concentration`.
-- Plan 0002 (gaps 0001–0004: reduce-only, collar, fast-path OTR parity, OTR windows) shipped in `9a0bc59`.
+- Closed: 0016 `8053aab` (freeze_limits string keys), 0014 `8f6beeb` (commit-on-approve OTR, per-scrip halt, single `refuse()`), 0013 `578f926` (bounded metric labels).
+- Partial: 0012 `074e835` (qualified exchange, `AmbiguousExchange`, typed registry errors; needs tantra-core `Decision` typing), 0009 `28eac02` (windowed OTR, shared `roll_session`; consumer migration pending), 0011 `de99133` (limit-breach resume, `on_refusal`; private fields pending), 0015 `bb53b80` (wasm32 clean via feature `prometheus-metrics`; bench mean ~4 µs; p99.99 + pushed CI pending).
+- Earlier: gaps 0006/0007, plan 0004 gates, plan 0002.
 
 ## Decisions & Discoveries
 
@@ -27,8 +18,7 @@ closed earlier; plan 0003 (design review 2026-11) gaps 0008–0015 open.
 - Downstream: tantra-runtime's paper REST gate and backtest executor run `Permissive` explicitly until a
   band/freeze loader exists (tantra-runtime gap 0039). A `--risk-config` TOML without `strictness`
   means FailClosed.
-- Gap 0012 interaction: `check_decision` keys every `PlaceOrder` as NSE, so NFO decisions skip the F&O
-  freeze-entry rule until 0012 lands.
+- `check_decision`: qualified `EXCH:SYM` symbols use their own exchange; bare symbols configured under a non-NSE exchange are refused (`AmbiguousExchange`).
 - Modify limits (position-free gate): price-only modifies are not notional-checked and exposure increase vs
   the resting order is not detected (upstream OMS owns that); modifies don't count toward `order_rate_limit`.
 - Reduce-only is position-free by design (close-long approximation); see `docs/design/code-reduce-only.md`.
@@ -40,7 +30,8 @@ closed earlier; plan 0003 (design review 2026-11) gaps 0008–0015 open.
 
 ## Immediate Next Step
 
-- Gap 0008 (bounded rate windows), then the rest of plan 0003 (0009–0015).
+- **Consumer migration for breaking API** (needs user go-ahead, other repos): `otr_for_algo/otr_for_scrip(now)`, `is_breached/warning_ratio(now,&cfg)`, renamed `day_otr/day_order_operations` (tantra-runtime-actors `risk.rs`, runtime-strategy `dispatch_tests.rs:446`, tantra-ffi-py `risk.rs:277`); `resume_*_by` now `Result`; `RiskObserver::on_refusal(&RefusalRecord)`. Then close 0009, finish 0011 (private fields).
+- 0015: histogram p99.99 bench; push CI. 0012: tantra-core `Decision::PlaceOrder` typed `InstrumentId`/`AlgoId`.
 
 ## Operating Invariants
 
