@@ -13,6 +13,46 @@ pub const DEFAULT_MAX_TRACKED_SCRIPS: u32 = 16_384;
 /// Default cap on events per OTR tracker when `max_otr_events_per_tracker` is `None`.
 pub const DEFAULT_MAX_OTR_EVENTS: u32 = 200_000;
 
+/// String-key serde for `HashMap<InstrumentId, Quantity>` (`"EXCHANGE:SYMBOL"`).
+mod freeze_limits_serde {
+    use super::{HashMap, InstrumentId, Quantity};
+    use serde::de::Error as _;
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::str::FromStr;
+    use tantra_core::Exchange;
+
+    pub fn serialize<S: Serializer>(
+        map: &HashMap<InstrumentId, Quantity>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut entries: Vec<(String, &Quantity)> =
+            map.iter().map(|(k, v)| (k.to_string(), v)).collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out = s.serialize_map(Some(entries.len()))?;
+        for (k, v) in entries {
+            out.serialize_entry(&k, v)?;
+        }
+        out.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<HashMap<InstrumentId, Quantity>, D::Error> {
+        let raw = HashMap::<String, Quantity>::deserialize(d)?;
+        raw.into_iter()
+            .map(|(k, v)| {
+                let (ex, sym) = k.split_once(':').ok_or_else(|| {
+                    D::Error::custom(format!("freeze_limits key '{k}' must be EXCHANGE:SYMBOL"))
+                })?;
+                let exchange = Exchange::from_str(ex).map_err(D::Error::custom)?;
+                let id = InstrumentId::try_new(exchange, sym).map_err(D::Error::custom)?;
+                Ok((id, v))
+            })
+            .collect()
+    }
+}
+
 /// Rate limit: maximum number of approved orders in an event-time window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OrderRateLimit {
@@ -94,7 +134,14 @@ pub struct RiskLimits {
     /// Per-scrip freeze limits (exchange single-order quantity ceilings).
     /// Maps instrument to maximum allowed quantity per single order.
     /// Examples: NIFTY → 1,800, BANKNIFTY → 900.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    ///
+    /// Serialised as a JSON object keyed by `"EXCHANGE:SYMBOL"` (gap 0016).
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        with = "freeze_limits_serde"
+    )]
+    #[schemars(with = "HashMap<String, Quantity>")]
     pub freeze_limits: HashMap<InstrumentId, Quantity>,
 
     /// Maximum single-scrip position concentration as a percentage of total

@@ -342,6 +342,13 @@ pub fn evaluate_options_suitability(
         iv_expected_move_1sigma_pct: input.iv_expected_move_1sigma_pct.unwrap_or(zero),
         theta_per_day: input.theta_per_day,
         verdict,
+        // Optional display fields added by tantra-core gap 0013; the gate has no
+        // lot or margin-component inputs, so they stay unset.
+        lot_size: None,
+        lot_cost: None,
+        span_margin: None,
+        exposure_margin: None,
+        spread_hedge_benefit: None,
     })
     .map_err(|e| OptionsSuitabilityError::InvalidInput(e.to_string()))
 }
