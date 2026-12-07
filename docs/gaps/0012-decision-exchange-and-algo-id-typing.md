@@ -1,6 +1,7 @@
 # 0012 — `check_decision` hardcodes `Exchange::Nse` and uses unvalidated stringly-typed algo and instrument identity
 
-**Status**: open
+**Status**: open (partial)
+**Done (2026-12-07)**: item 2 — `check_decision` parses qualified `EXCHANGE:SYMBOL`, refuses bare symbols configured under a non-NSE exchange (or several) with `RiskRefusal::AmbiguousExchange`; item 3 partial — typed `AlgoRegistryError` replaces `Result<(), String>`. Tests `tests/decision_identity_tests.rs`. **Remaining**: item 1 (tantra-core `Decision::PlaceOrder` must carry a full `InstrumentId` and validated `AlgoId`; tantra-core plan 0006 R5), then re-key engine/registry/trackers on `AlgoId` (item 3 rest) and item 4 interning. Bare-symbol ambiguity scan is O(configured entries); add an exchange-keyed index if profiling shows cost.
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0003](../plans/0003-design-review-2026-11.md)
 

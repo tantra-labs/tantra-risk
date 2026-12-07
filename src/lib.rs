@@ -45,7 +45,7 @@ pub mod state;
 pub mod tool_hints;
 pub mod trade_plan_gate;
 
-pub use algo_registry::{AlgoIdRegistry, AlgoRegistrationStatus};
+pub use algo_registry::{AlgoIdRegistry, AlgoRegistrationStatus, AlgoRegistryError};
 pub use audit::{OperatorId, RiskControl, RiskGate, RiskObserver, StateChange, StateScope};
 pub use concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, InstrumentClassification,

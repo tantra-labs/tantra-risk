@@ -10,6 +10,22 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Why an algo ID failed the registry check.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AlgoRegistryError {
+    /// The algo ID is unknown to the registry or explicitly not registered.
+    #[error("algo_id '{0}' is not registered with the broker")]
+    NotRegistered(String),
+    /// The algo ID is registered but currently suspended.
+    #[error("algo_id '{algo_id}' is suspended: {reason}")]
+    Suspended {
+        /// Suspended algo ID
+        algo_id: String,
+        /// Suspension reason
+        reason: String,
+    },
+}
+
 /// Registration status of an algorithm ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -72,20 +88,20 @@ impl AlgoIdRegistry {
 
     /// Check whether an algo ID is registered and active.
     ///
-    /// Returns `Ok(())` if the algo is registered and active, or a descriptive
-    /// error string if not.
-    pub fn is_registered_and_active(&self, algo_id: &str) -> Result<(), String> {
+    /// Returns `Ok(())` if the algo is registered and active, or a typed
+    /// [`AlgoRegistryError`] if not.
+    pub fn is_registered_and_active(&self, algo_id: &str) -> Result<(), AlgoRegistryError> {
         match self.registry.get(algo_id) {
             Some(AlgoRegistrationStatus::Active) => Ok(()),
             Some(AlgoRegistrationStatus::Suspended { reason }) => {
-                Err(format!("algo_id '{algo_id}' is suspended: {reason}"))
+                Err(AlgoRegistryError::Suspended {
+                    algo_id: algo_id.to_string(),
+                    reason: reason.clone(),
+                })
             }
-            Some(AlgoRegistrationStatus::NotRegistered) => Err(format!(
-                "algo_id '{algo_id}' is not registered with the broker"
-            )),
-            None => Err(format!(
-                "algo_id '{algo_id}' is not registered with the broker"
-            )),
+            Some(AlgoRegistrationStatus::NotRegistered) | None => {
+                Err(AlgoRegistryError::NotRegistered(algo_id.to_string()))
+            }
         }
     }
 

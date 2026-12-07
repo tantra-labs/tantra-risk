@@ -273,6 +273,14 @@ pub enum RiskRefusal {
         error: String,
     },
 
+    /// A bare symbol is configured under a non-NSE exchange (or several), so
+    /// the venue cannot be inferred; the caller must qualify it as
+    /// `EXCHANGE:SYMBOL` (fail-closed; tantra-risk gap 0012).
+    AmbiguousExchange {
+        /// The bare symbol as submitted
+        symbol: String,
+    },
+
     /// Reference data required by a configured rule is missing (fail-closed).
     MissingReferenceData {
         /// Instrument concerned, when the rule is instrument-scoped
@@ -518,6 +526,10 @@ impl fmt::Display for RiskRefusal {
                 write!(f, "Options suitability refused: {joined}")
             }
             Self::InvalidOrder { error } => write!(f, "Invalid order: {error}"),
+            Self::AmbiguousExchange { symbol } => write!(
+                f,
+                "Ambiguous exchange for bare symbol '{symbol}': qualify as EXCHANGE:SYMBOL"
+            ),
             Self::MissingReferenceData { instrument, field } => match instrument {
                 Some(i) => write!(f, "Missing reference data for {i}: {field:?}"),
                 None => write!(f, "Missing reference data: {field:?}"),
@@ -575,6 +587,7 @@ impl RiskRefusal {
             Self::StopWideningDenied { .. } => "stop_widening_denied",
             Self::OptionsSuitabilityRefused { .. } => "options_suitability_refused",
             Self::InvalidOrder { .. } => "invalid_order",
+            Self::AmbiguousExchange { .. } => "ambiguous_exchange",
             Self::MissingReferenceData { .. } => "missing_reference_data",
             Self::StaleReferenceData { .. } => "stale_reference_data",
         }

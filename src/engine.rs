@@ -797,6 +797,15 @@ impl RiskEngine {
     }
 
     /// Synchronously check an AI/LLM Decision.
+    ///
+    /// # Exchange resolution for `PlaceOrder` (gap 0012 item 2)
+    ///
+    /// `Decision::PlaceOrder` carries a bare `symbol: String`. A symbol of the
+    /// form `EXCHANGE:SYMBOL` (exactly one `:`) selects that exchange; a
+    /// malformed prefix or extra `:` is `InvalidOrder`. A bare symbol resolves
+    /// to NSE unless it is configured (freeze limit or price band) under any
+    /// non-NSE exchange, in which case it is refused with
+    /// `AmbiguousExchange` (fail-closed: the caller must qualify it).
     pub fn check_decision(
         &mut self,
         decision: &Decision,
@@ -819,14 +828,9 @@ impl RiskEngine {
                 algo_id,
                 ..
             } => {
-                let inst = match InstrumentId::try_new(Exchange::Nse, symbol) {
+                let inst = match self.resolve_place_order_instrument(symbol) {
                     Ok(id) => id,
-                    Err(e) => {
-                        let r = RiskRefusal::InvalidOrder {
-                            error: e.to_string(),
-                        };
-                        return Err(self.refuse(r));
-                    }
+                    Err(r) => return Err(self.refuse(r)),
                 };
                 self.evaluate_core(algo_id, &inst, *side, *qty, *price_limit, now, None, false)
             }
@@ -966,6 +970,32 @@ impl RiskEngine {
             order.trace_context.as_ref(),
             reduces_position,
         )
+    }
+
+    /// Resolve the instrument of a `PlaceOrder` symbol (see `check_decision`).
+    fn resolve_place_order_instrument(&self, symbol: &str) -> Result<InstrumentId, RiskRefusal> {
+        let invalid = |e: String| RiskRefusal::InvalidOrder { error: e };
+        if let Some((ex, sym)) = symbol.split_once(':') {
+            if sym.contains(':') {
+                return Err(invalid(format!("malformed qualified symbol '{symbol}'")));
+            }
+            let exchange = ex
+                .trim()
+                .parse::<Exchange>()
+                .map_err(|e| invalid(e.to_string()))?;
+            return InstrumentId::try_new(exchange, sym).map_err(|e| invalid(e.to_string()));
+        }
+        let inst =
+            InstrumentId::try_new(Exchange::Nse, symbol).map_err(|e| invalid(e.to_string()))?;
+        let elsewhere =
+            |id: &InstrumentId| id.exchange() != Exchange::Nse && id.symbol() == inst.symbol();
+        if self.limits.freeze_limits.keys().any(elsewhere) || self.price_bands.keys().any(elsewhere)
+        {
+            return Err(RiskRefusal::AmbiguousExchange {
+                symbol: symbol.to_string(),
+            });
+        }
+        Ok(inst)
     }
 
     /// Core synchronous risk evaluation pipeline instrumented with OpenTelemetry
@@ -1418,10 +1448,10 @@ impl RiskEngine {
         }
 
         // 2.5 SEBI Algo ID Registry Check
-        if let Err(reason) = self.algo_registry.is_registered_and_active(algo_id) {
+        if let Err(e) = self.algo_registry.is_registered_and_active(algo_id) {
             let r = RiskRefusal::AlgoNotRegistered {
                 algo_id: algo_id.to_string(),
-                reason,
+                reason: e.to_string(),
             };
             return Err(self.refuse(r));
         }
