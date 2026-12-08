@@ -1,43 +1,15 @@
-# `tantra-risk` Agent Guidelines & Architecture Invariants
+# tantra-risk
 
-**Subsystem**: Gate (Pre-Trade Regulatory Risk Engine)
-**Language**: Rust
-**Primary Responsibility**: Sub-15 µs pre-trade regulatory validation and market microstructure enforcement.
+**L1 Gate (Rust).** Sub-15 us pre-trade regulatory risk engine.
 
----
+## Invariants
+* `RiskEngine` is pure and synchronous (no async/network/disk); evaluation < 15 us.
+* Checks: SEBI algo ID, OTR circuit breakers, scrip price bands (2/5/10/20%), single-order freeze limits, global and per-algo kill-switch / reduce-only.
+* AI/strategy output can never bypass the gate; fail closed.
+* Proptests for OTR edges, band boundaries, freeze bounds; benches via `cargo bench --profile prod`.
 
-## 1. Role & Architectural Hints
-* `tantra-risk` enforces non-negotiable exchange and SEBI rules:
-  1. **SEBI Algo ID Validation**: Mandatory exchange-assigned algorithmic identifier attached to every order.
-  2. **Order-to-Trade Ratio (OTR) Circuit Breakers**: Sliding-window tracking of orders, modifications, cancellations, and fills with automatic halting on breach.
-  3. **Scrip Circuit Bands**: 2%, 5%, 10%, 20% operational price bands rejecting out-of-band limit orders.
-  4. **Single-Order Freeze Limits**: Hard quantity limits (e.g., NIFTY 1,800, BANKNIFTY 900).
-  5. **Emergency Kill-Switch**: Global and per-algo immediate trading suspension and reduce-only mode.
-* **Latency Invariant**: Synchronous evaluation must execute in under 15 microseconds.
-* **Idea Inheritance**:
-  - **NoFX**: Untrusted signal runtime clamping; the AI cannot override or bypass `tantra-risk`.
-  - **NautilusTrader**: Synchronous deterministic risk filters before execution buffers.
-
----
-
-## 2. Coding Guidelines (DDD & TDD)
-* **Zero-I/O Domain Purity**: `RiskEngine` is pure and synchronous. No async/await, no network calls, no disk writes in validation paths.
-* **Zero Floats Policy**: Strict decimal arithmetic via `rust_decimal::Decimal`.
-* **TDD & Parallel Test Directory Rule (MANDATORY)**:
-  - All unit, integration, and benchmark tests live in `tests/` parallel to `src/`, or in a `src/tests/` module directory.
-  - **STRICTLY FORBIDDEN**: In-file `#[test]` blocks inside production `src/` files.
-  - Extensive property tests (`proptest`) for OTR ratio edge cases, price band boundaries, and freeze bounds.
-
----
-
-## 3. Development & CI Workflow
-* **Linting & Formatting**:
-  ```bash
-  cargo fmt --check
-  cargo clippy --all-targets -- -D warnings
-  ```
-* **Testing & Benchmarks**:
-  ```bash
-  cargo test --all
-  cargo bench
-  ```
+## Required skills & rules
+* Skills: `simplify` and `code-review` (reviewing subagent, after non-trivial implementation).
+* Rules (`.agents/rules/`, read when touching matching files): build-discipline (`--profile prod`, `make prod` before finishing), testing-and-verification (tests only in `tests/`), architecture-and-coupling, interface-first-and-modularity, coding-and-ddd.
+* Always `gap-tracking` / `handoff-hygiene` when touching `docs/{gaps,plans}` or `HANDOFF.md`; `subagent-discipline` when delegating.
+* Verify: `make -C tantra-risk check`, `make -C tantra-risk test`, `make -C tantra-risk prod`.
