@@ -1141,15 +1141,8 @@ impl RiskEngine {
     /// Resolve the instrument of a `PlaceOrder` symbol (see `check_decision`).
     fn resolve_place_order_instrument(&self, symbol: &str) -> Result<InstrumentId, RiskRefusal> {
         let invalid = |e: String| RiskRefusal::InvalidOrder { error: e };
-        if let Some((ex, sym)) = symbol.split_once(':') {
-            if sym.contains(':') {
-                return Err(invalid(format!("malformed qualified symbol '{symbol}'")));
-            }
-            let exchange = ex
-                .trim()
-                .parse::<Exchange>()
-                .map_err(|e| invalid(e.to_string()))?;
-            return InstrumentId::try_new(exchange, sym).map_err(|e| invalid(e.to_string()));
+        if symbol.contains(':') {
+            return InstrumentId::parse_qualified(symbol).map_err(|e| invalid(e.to_string()));
         }
         let inst =
             InstrumentId::try_new(Exchange::Nse, symbol).map_err(|e| invalid(e.to_string()))?;
