@@ -6,8 +6,8 @@
 
 use rust_decimal::Decimal;
 use tantra_core::order::OrderSide;
-use tantra_core::trade_plan::{TradePlan, TrailRule, TrailSpec};
 use tantra_core::{Exchange, InstrumentId, Money, Price, Quantity};
+use tantra_research::{TradePlan, TrailRule, TrailSpec};
 use tantra_risk::refusal::RiskRefusal;
 use tantra_risk::trade_plan_gate::{
     StopProtectionConfig, validate_stop_update, validate_trade_plan,

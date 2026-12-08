@@ -11,8 +11,8 @@
 use rust_decimal::Decimal;
 
 use tantra_core::order::OrderSide;
-use tantra_core::trade_plan::TradePlan;
 use tantra_core::{Money, Price};
+use tantra_research::TradePlan;
 
 use crate::refusal::RiskRefusal;
 

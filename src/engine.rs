@@ -2015,7 +2015,7 @@ impl RiskEngine {
     /// check-path style as the order checks.
     pub fn check_trade_plan(
         &mut self,
-        plan: &tantra_core::trade_plan::TradePlan,
+        plan: &tantra_research::TradePlan,
         reference: Price,
         // Kept for public API stability (callers in other repos pass it); currently unused.
         _now: DateTime<Utc>,

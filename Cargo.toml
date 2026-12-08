@@ -8,6 +8,7 @@ description = "Deterministic synchronous risk gate: SEBI OTR circuit breaker, pr
 
 [dependencies]
 tantra-core = { path = "../tantra-core" }
+tantra-research = { path = "../tantra-core/crates/tantra-research" }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
