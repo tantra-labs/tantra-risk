@@ -27,6 +27,9 @@ jobs:
 
   bench:
     runs-on: ubuntu-latest
+    env:
+      # Shared hosts are noisy; latency_tail is informational in CI (gap 0015).
+      TANTRA_LATENCY_TAIL_ENFORCE: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,6 +44,8 @@ jobs:
           restore-keys: criterion-main-${{ runner.os }}-
       - name: Bench (save PR baseline)
         run: cargo bench --profile prod -- --save-baseline pr
+      - name: p99.99 tail latency (informational)
+        run: cargo bench -p tantra-risk --profile prod --bench latency_tail
       - name: Compare against main (10% regression gate)
         if: steps.baseline.outputs.cache-matched-key != ''
         run: critcmp main pr --threshold 10

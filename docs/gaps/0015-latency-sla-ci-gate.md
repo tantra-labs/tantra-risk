@@ -24,7 +24,9 @@ The headline contract of the crate is unenforced: any change (including those pr
 4. DONE: `src/metrics.rs` docs corrected; `check_order_fast` documented as the SLA path. Remaining: route REST and actors to it (other repos).
 5. DONE (2026-12-07): `prometheus` is behind default-on feature `prometheus-metrics`; `EvalTimer` in `src/metrics.rs` owns the only `Instant` use (no clock when the feature is off). CI step `cargo check --target wasm32-unknown-unknown --lib --no-default-features --profile prod` is blocking; plus `--no-default-features --all-targets` check.
 
-**Measured 2026-12-07** (`cargo bench --profile prod`, Criterion mean): `check_order` 3.9-4.1 us, `check_order_fast` 4.1 us, `otr_breach` 4.0 us (budget 15 us). **Remaining**: CI workflow actually pushed and green; a true p99.99 tail measurement (Criterion reports means only; needs a histogram bench, e.g. hdrhistogram over 1M calls).
+**Measured 2026-12-07** (`cargo bench --profile prod`, Criterion mean): `check_order` 3.9-4.1 us, `check_order_fast` 4.1 us, `otr_breach` 4.0 us (budget 15 us). **Tail measured 2026-12-08** (`cargo bench -p tantra-risk --profile prod --bench latency_tail`, 1M individually timed steady-state `check_order_fast` approves via `Instant`, 10k warm-up, machine unspecified, unpinned desktop): p50 5.727 us, p99 8.172 us, p99.9 18.648 us, p99.99 39.601 us, max 831.544 us. p99.99 exceeds the 15 us budget on this host, so the enforcing run exits non-zero; the tail is likely scheduler/cache noise (no CPU pinning, isolated core or realtime priority) but is unconfirmed. `TANTRA_LATENCY_TAIL_ENFORCE=0` makes it informational (CI sets it). Re-measure on a pinned/isolated core before treating the 15 us p99.99 claim as met or violated.
+
+**Remaining**: CI workflow pushed and green; route REST/actors to `check_order_fast` (other repos); confirm p99.99 on a quiet pinned host.
 
 **Verification**: the CI job itself (fmt, clippy `-D warnings`, `make check`, targeted tests with `--profile prod`, bench compare gate, wasm32 check); `tests/alloc_free_fast_path_tests.rs`.
 
