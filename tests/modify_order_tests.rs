@@ -57,6 +57,26 @@ fn modify_refused_under_global_halt() {
 }
 
 #[test]
+fn modify_refused_over_the_daily_loss_limit() {
+    let (mut e, i) = banded_engine(RiskLimits {
+        max_daily_loss: Some(Decimal::from(100)),
+        ..RiskLimits::default()
+    });
+    e.record_pnl(ALGO, Decimal::from(-100), now());
+    let d = modify(&i, Some(5), Some("100.00"), ALGO);
+    let first = e.check_decision(&d, now());
+    assert!(
+        matches!(first, Err(RiskRefusal::DailyLossExceeded { .. })),
+        "{first:?}"
+    );
+    let second = e.check_decision(&d, now());
+    assert!(
+        matches!(second, Err(RiskRefusal::GlobalHalted { .. })),
+        "{second:?}"
+    );
+}
+
+#[test]
 fn modify_refused_when_algo_halted() {
     let (mut e, i) = banded_engine(RiskLimits::default());
     e.halt_algo(ALGO, "manual", now());

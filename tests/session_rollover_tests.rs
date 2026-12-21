@@ -19,7 +19,7 @@ fn ts() -> DateTime<Utc> {
 fn roll_clears_day_scoped_state() {
     let mut e = engine();
     e.record_realized_loss(Decimal::new(500, 0));
-    e.record_pnl("a1", Decimal::new(-100, 0));
+    e.record_pnl("a1", Decimal::new(-100, 0), ts());
     e.record_cancellation("a1", ts());
     assert!(e.daily_loss > Decimal::ZERO);
     assert!(e.roll_session(day(5)));
@@ -67,7 +67,7 @@ proptest! {
             let algo = ["a1", "a2", "a3"][a];
             match k {
                 0 => e.record_realized_loss(Decimal::new(v, 0)),
-                1 => e.record_pnl(algo, Decimal::new(v, 0)),
+                1 => e.record_pnl(algo, Decimal::new(v, 0), ts()),
                 _ => e.record_cancellation(algo, ts()),
             }
         }

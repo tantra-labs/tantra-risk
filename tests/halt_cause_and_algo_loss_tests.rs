@@ -37,13 +37,13 @@ fn engine(per_algo: Option<i64>, global: Option<i64>) -> RiskEngine {
 #[test]
 fn per_algo_loss_halts_only_that_algo() {
     let mut e = engine(Some(100), None);
-    e.record_pnl("a1", Decimal::from(-150));
+    e.record_pnl("a1", Decimal::from(-150), now());
     assert!(matches!(
         e.check_order(&req("a1"), now()),
         Err(RiskRefusal::DailyLossExceeded { .. })
     ));
     assert!(e.algo_states["a1"].is_halted());
-    assert_eq!(e.algo_halt_causes["a1"], HaltCause::LimitBreach);
+    assert_eq!(e.algo_halt_causes["a1"], HaltCause::DailyLoss);
     assert!(e.check_order(&req("a2"), now()).is_ok());
     assert!(e.global_state.is_active());
 }
@@ -54,7 +54,7 @@ fn global_breach_is_limit_halt_resumed_by_rollover_operator_survives() {
     e.roll_session(day(4));
     e.record_realized_loss(Decimal::from(200));
     assert!(e.check_order(&req("a1"), now()).is_err());
-    assert_eq!(e.global_halt_cause, Some(HaltCause::LimitBreach));
+    assert_eq!(e.global_halt_cause, Some(HaltCause::DailyLoss));
     assert!(e.roll_session(day(5)));
     assert!(e.global_state.is_active());
     assert_eq!(e.global_halt_cause, None);
@@ -79,9 +79,9 @@ fn resume_limit_halts_keeps_operator_algo_halts() {
 #[test]
 fn old_snapshot_json_restores() {
     let mut e = engine(None, None);
-    e.record_pnl("a1", Decimal::from(-5));
+    e.record_pnl("a1", Decimal::from(-5), now() - chrono::Duration::days(1));
     e.roll_session(day(4));
-    e.record_pnl("a1", Decimal::from(-5));
+    e.record_pnl("a1", Decimal::from(-5), now());
     let snap = e.snapshot(now());
     let mut v = serde_json::to_value(&snap).unwrap();
     let o = v.as_object_mut().unwrap();

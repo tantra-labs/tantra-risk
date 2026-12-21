@@ -14,6 +14,8 @@
 use crate::engine::RiskEngine;
 use crate::snapshot::{RiskSnapshot, RiskStatus};
 use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 /// Reason recorded on the global halt applied after lock poisoning.
@@ -78,9 +80,19 @@ impl SharedRiskEngine {
     }
 
     /// Roll day-scoped state to `day`; idempotent (see [`RiskEngine::roll_session`]).
-    /// Returns false when already on `day`.
+    /// Returns false when already on `day` or a later one.
     pub fn roll_session(&self, day: NaiveDate) -> bool {
         self.with(|e| e.roll_session(day))
+    }
+
+    /// Roll to the trading day of `now` by itself (see [`RiskEngine::roll_to`]).
+    pub fn roll_to(&self, now: DateTime<Utc>) -> bool {
+        self.with(|e| e.roll_to(now))
+    }
+
+    /// Raise stored daily losses at boot (see [`RiskEngine::restore_daily_loss`]).
+    pub fn restore_daily_loss(&self, losses: &BTreeMap<String, Decimal>, now: DateTime<Utc>) {
+        self.with(|e| e.restore_daily_loss(losses, now))
     }
 
     /// True when both handles point at the same engine.

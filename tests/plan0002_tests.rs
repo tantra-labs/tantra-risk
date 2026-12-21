@@ -450,8 +450,8 @@ fn fast_path_auto_resumes_halted_algo_after_cooldown_like_full_path() {
     let now = Utc::now();
     let inst = nse("TCS");
 
-    full.halt_algo("algo-c", "OTR cooldown test", now);
-    fast.halt_algo("algo-c", "OTR cooldown test", now);
+    full.halt_algo_for_breach("algo-c", "OTR cooldown test", now);
+    fast.halt_algo_for_breach("algo-c", "OTR cooldown test", now);
 
     // Both paths reject immediately after the halt.
     assert!(matches!(

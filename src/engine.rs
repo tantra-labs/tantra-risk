@@ -6,7 +6,7 @@
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use tantra_core::{
     Decision, Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, PositionSizingRequest,
@@ -75,6 +75,10 @@ pub struct RiskEngine {
     pub global_halt_cause: Option<HaltCause>,
     /// Cause of each current per-algo halt.
     pub algo_halt_causes: HashMap<String, HaltCause>,
+    /// True when the global state was `ReduceOnly` (an operator setting) at the
+    /// moment a limit breach halted trading. Lifting that limit halt returns to
+    /// `ReduceOnly` instead of `Active`, so a new day never relaxes the operator.
+    pub reduce_only_before_halt: bool,
     /// Stop-protection configuration for trade-plan validation
     pub stop_protection: StopProtectionConfig,
     /// Optional audit observer (`None` by default; one branch on the hot path).
@@ -90,7 +94,7 @@ enum GateOp {
     /// New order placement on the given side.
     Place(OrderSide),
     /// New placement the caller attests only reduces a held position (root ADR 0008):
-    /// admitted under reduce-only regardless of side.
+    /// admitted under reduce-only regardless of side, and under a daily-loss halt.
     PlaceReducing,
     /// Modification of a resting order.
     Modify,
@@ -140,6 +144,7 @@ impl Default for RiskEngine {
             daily_loss_by_algo: HashMap::new(),
             global_halt_cause: None,
             algo_halt_causes: HashMap::new(),
+            reduce_only_before_halt: false,
             stop_protection: StopProtectionConfig::default(),
             observer: None,
         }
@@ -169,6 +174,7 @@ impl RiskEngine {
             daily_loss_by_algo: HashMap::new(),
             global_halt_cause: None,
             algo_halt_causes: HashMap::new(),
+            reduce_only_before_halt: false,
             stop_protection: StopProtectionConfig::default(),
             observer: None,
         }
@@ -204,6 +210,22 @@ impl RiskEngine {
     }
 
     fn halt_global_with(&mut self, reason: String, timestamp: DateTime<Utc>, cause: HaltCause) {
+        // A limit breach never downgrades an operator halt (a halt with no
+        // recorded cause counts as an operator halt).
+        if cause.is_limit()
+            && self.global_state.is_halted()
+            && !self.global_halt_cause.is_some_and(HaltCause::is_limit)
+        {
+            return;
+        }
+        match cause {
+            HaltCause::Operator => self.reduce_only_before_halt = false,
+            HaltCause::LimitBreach | HaltCause::DailyLoss => {
+                if matches!(self.global_state, GlobalState::ReduceOnly) {
+                    self.reduce_only_before_halt = true;
+                }
+            }
+        }
         tracing::warn!("TRIGGERING GLOBAL KILL-SWITCH: {}", reason);
         let from = self
             .observer
@@ -240,11 +262,30 @@ impl RiskEngine {
         tracing::info!("Resuming global platform trading");
         self.global_state = GlobalState::Active;
         self.global_halt_cause = None;
+        self.reduce_only_before_halt = false;
+    }
+
+    /// Lift a limit-breach global halt: back to `ReduceOnly` when that was the
+    /// operator's setting before the breach, else `Active`. Clears the cause and flag.
+    fn lift_global_limit_halt(&mut self) {
+        tracing::info!("Lifting global limit halt");
+        self.global_state = if self.reduce_only_before_halt {
+            GlobalState::ReduceOnly
+        } else {
+            GlobalState::Active
+        };
+        self.global_halt_cause = None;
+        self.reduce_only_before_halt = false;
     }
 
     /// Set platform to reduce-only mode.
+    ///
+    /// This is an operator setting: it clears any halt cause and the
+    /// reduce-only-before-halt flag, so a later day roll never undoes it.
     pub fn set_reduce_only(&mut self) {
         self.global_state = GlobalState::ReduceOnly;
+        self.global_halt_cause = None;
+        self.reduce_only_before_halt = false;
     }
 
     /// Trigger market-wide index circuit halt (10%, 15%, 20%).
@@ -292,6 +333,19 @@ impl RiskEngine {
         timestamp: DateTime<Utc>,
         cause: HaltCause,
     ) {
+        // A limit breach never downgrades an operator halt of the same algo.
+        if cause.is_limit()
+            && self
+                .algo_states
+                .get(algo_id)
+                .is_some_and(AlgoState::is_halted)
+            && !self
+                .algo_halt_causes
+                .get(algo_id)
+                .is_some_and(|c| c.is_limit())
+        {
+            return;
+        }
         tracing::warn!("Halted algo '{}': {}", algo_id, reason);
         let from = self
             .observer
@@ -342,14 +396,17 @@ impl RiskEngine {
     /// Resume only halts caused by a limit breach; operator halts are kept.
     ///
     /// Unaudited (deprecated in spirit): prefer [`Self::resume_limit_halts_by`], which records who/when.
+    ///
+    /// A global limit halt lifts to `ReduceOnly` when the operator had set that
+    /// before the breach (see [`Self::reduce_only_before_halt`]), else to `Active`.
     pub fn resume_limit_halts(&mut self) {
-        if self.global_halt_cause == Some(HaltCause::LimitBreach) {
-            self.resume_global();
+        if self.global_halt_cause.is_some_and(HaltCause::is_limit) {
+            self.lift_global_limit_halt();
         }
         let ids: Vec<String> = self
             .algo_halt_causes
             .iter()
-            .filter(|(_, c)| **c == HaltCause::LimitBreach)
+            .filter(|(_, c)| c.is_limit())
             .map(|(k, _)| k.clone())
             .collect();
         for id in ids {
@@ -444,7 +501,7 @@ impl RiskEngine {
     ) {
         let marker = match cause {
             HaltCause::Operator => "system:halt",
-            HaltCause::LimitBreach => "system:limit_breach",
+            HaltCause::LimitBreach | HaltCause::DailyLoss => "system:limit_breach",
         };
         self.emit(&crate::audit::StateChange {
             at,
@@ -543,29 +600,37 @@ impl RiskEngine {
         operator: &crate::audit::OperatorId,
         now: DateTime<Utc>,
     ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
-        if self.global_halt_cause == Some(HaltCause::LimitBreach) {
+        if self.global_halt_cause.is_some_and(HaltCause::is_limit) {
             return Err(
                 crate::audit::ResumeError::LimitBreachRequiresPrivilegedResume {
                     scope: crate::audit::StateScope::Global,
                 },
             );
         }
-        Ok(self.resume_global_audited(operator, now))
+        Ok(self.resume_global_audited(operator, now, false))
     }
 
+    /// Audited global resume. `lift_limit` lifts a limit halt (possibly to
+    /// reduce-only); otherwise the platform goes to active.
     fn resume_global_audited(
         &mut self,
         operator: &crate::audit::OperatorId,
         now: DateTime<Utc>,
+        lift_limit: bool,
     ) -> crate::audit::StateChange {
         let from = Self::global_label(&self.global_state);
-        self.resume_global();
+        if lift_limit {
+            self.lift_global_limit_halt();
+        } else {
+            self.resume_global();
+        }
+        let to = Self::global_label(&self.global_state);
         self.audited(
             now,
             operator,
             crate::audit::StateScope::Global,
             from,
-            "active".to_string(),
+            to,
             "resume_global",
         )
     }
@@ -581,7 +646,11 @@ impl RiskEngine {
         algo_id: &str,
         now: DateTime<Utc>,
     ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
-        if self.algo_halt_causes.get(algo_id) == Some(&HaltCause::LimitBreach) {
+        if self
+            .algo_halt_causes
+            .get(algo_id)
+            .is_some_and(|c| c.is_limit())
+        {
             return Err(
                 crate::audit::ResumeError::LimitBreachRequiresPrivilegedResume {
                     scope: crate::audit::StateScope::Algo(algo_id.to_string()),
@@ -617,13 +686,13 @@ impl RiskEngine {
         now: DateTime<Utc>,
     ) -> Vec<crate::audit::StateChange> {
         let mut out = Vec::new();
-        if self.global_halt_cause == Some(HaltCause::LimitBreach) {
-            out.push(self.resume_global_audited(operator, now));
+        if self.global_halt_cause.is_some_and(HaltCause::is_limit) {
+            out.push(self.resume_global_audited(operator, now, true));
         }
         let mut ids: Vec<String> = self
             .algo_halt_causes
             .iter()
-            .filter(|(_, c)| **c == HaltCause::LimitBreach)
+            .filter(|(_, c)| c.is_limit())
             .map(|(k, _)| k.clone())
             .collect();
         ids.sort();
@@ -764,6 +833,8 @@ impl RiskEngine {
     }
 
     /// Record a trade fill to update OTR and trackers.
+    ///
+    /// Does not roll the day: a fill's time can come from a broker.
     pub fn record_fill(&mut self, fill: &FillReport) {
         if let Some(tracker) = self.capped_algo_tracker(fill.algo_id.as_str()) {
             tracker.record_fill(fill.timestamp);
@@ -772,14 +843,17 @@ impl RiskEngine {
             scrip_tracker.record_fill(fill.timestamp);
         }
 
-        let turnover = fill.price.value() * fill.quantity.value();
-        *self
+        let turnover = fill.price.value().saturating_mul(fill.quantity.value());
+        let total = self
             .cumulative_turnover
             .entry(fill.algo_id.as_str().to_string())
-            .or_insert(Decimal::ZERO) += turnover;
+            .or_insert(Decimal::ZERO);
+        *total = total.saturating_add(turnover);
     }
 
     /// Record an order cancellation or modification.
+    ///
+    /// Does not roll the day: its time can come from a broker.
     pub fn record_cancellation(&mut self, algo_id: &str, ts: DateTime<Utc>) {
         if let Some(tracker) = self.capped_algo_tracker(algo_id) {
             tracker.record_order_mod_or_cancel(ts);
@@ -827,22 +901,61 @@ impl RiskEngine {
     }
 
     /// IST (UTC+05:30) calendar date for `now`.
-    /// Fixed-offset stand-in until the tantra-core exchange calendar is wired (gap 0009).
     pub fn trading_day(now: DateTime<Utc>) -> NaiveDate {
         let ist = FixedOffset::east_opt(5 * 3600 + 1800).expect("valid IST offset");
         now.with_timezone(&ist).date_naive()
     }
 
-    /// Roll day-scoped state to `day`. Idempotent: returns false (no-op) when
-    /// already on `day`. Halts, limits, registry, bands and refusal counts are
-    /// untouched (gap 0009).
+    /// Roll day-scoped state to `day` and lift limit halts. Returns false (no-op) when
+    /// already on `day` or a later one. Operator halts, limits, registry, bands and
+    /// refusal counts are untouched. Hosts with a clock use [`Self::roll_to`].
     pub fn roll_session(&mut self, day: NaiveDate) -> bool {
-        if self.session_day == Some(day) {
+        if self.session_day.is_some_and(|current| day <= current) {
             return false;
         }
+        self.roll_to_day(day, None);
+        true
+    }
+
+    /// Roll the gate to the trading day of `now`, by itself, with no host call.
+    ///
+    /// The first call on a fresh engine only notes the day and clears nothing
+    /// (returns false). A later day does the full roll (returns true). The same
+    /// day or an earlier one changes nothing (false), so a stale clock never
+    /// rolls back. Rolling lifts limit-breach halts only: operator halts and
+    /// reduce-only survive. With an observer installed, each lifted halt is
+    /// reported as operator `system:day_rollover` at `now`.
+    ///
+    /// Called first by every check entry point and by [`Self::record_pnl`].
+    /// [`Self::record_fill`] and the `record_cancellation*` methods do not roll,
+    /// because their times can come from a broker.
+    pub fn roll_to(&mut self, now: DateTime<Utc>) -> bool {
+        let today = Self::trading_day(now);
+        match self.session_day {
+            None => {
+                self.session_day = Some(today);
+                false
+            }
+            Some(day) if today > day => {
+                self.roll_to_day(today, Some(now));
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Shared roll body. `audit_at` is the time to stamp lifted halts with when
+    /// an observer is installed; `None` rolls without audit.
+    fn roll_to_day(&mut self, day: NaiveDate, audit_at: Option<DateTime<Utc>>) {
         self.daily_loss = Decimal::ZERO;
         self.daily_loss_by_algo.clear();
-        self.resume_limit_halts();
+        match audit_at {
+            Some(at) if self.observer.is_some() => {
+                let system = crate::audit::OperatorId::system("system:day_rollover");
+                self.resume_limit_halts_by(&system, at);
+            }
+            _ => self.resume_limit_halts(),
+        }
         self.cumulative_turnover.clear();
         self.cumulative_pnl.clear();
         self.order_history.clear();
@@ -850,29 +963,59 @@ impl RiskEngine {
         self.scrip_trackers.values_mut().for_each(OtrTracker::reset);
         self.scrip_halts.clear();
         self.session_day = Some(day);
-        true
     }
 
-    /// Record realized loss to update daily drawdown.
+    /// Record realized loss to update daily drawdown (saturating, never panics).
     pub fn record_realized_loss(&mut self, loss_inr: Decimal) {
         if loss_inr > Decimal::ZERO {
-            self.daily_loss += loss_inr;
+            self.daily_loss = self.daily_loss.saturating_add(loss_inr);
         }
     }
 
-    /// Record realized PnL for an algorithm.
-    pub fn record_pnl(&mut self, algo_id: &str, pnl: Decimal) {
-        *self
+    /// Record realized PnL for an algorithm at time `now`.
+    ///
+    /// Rolls the day first (see [`Self::roll_to`]), so a loss dated on a new
+    /// trading day lands in the new day. Accumulators saturate, never panic.
+    pub fn record_pnl(&mut self, algo_id: &str, pnl: Decimal, now: DateTime<Utc>) {
+        self.roll_to(now);
+        let total = self
             .cumulative_pnl
             .entry(algo_id.to_string())
-            .or_insert(Decimal::ZERO) += pnl;
+            .or_insert(Decimal::ZERO);
+        *total = total.saturating_add(pnl);
         if pnl < Decimal::ZERO {
-            self.daily_loss += -pnl;
-            *self
+            let loss = -pnl;
+            self.daily_loss = self.daily_loss.saturating_add(loss);
+            let by_algo = self
                 .daily_loss_by_algo
                 .entry(algo_id.to_string())
-                .or_insert(Decimal::ZERO) += -pnl;
+                .or_insert(Decimal::ZERO);
+            *by_algo = by_algo.saturating_add(loss);
         }
+    }
+
+    /// Raise the daily loss counters to previously persisted values (boot).
+    ///
+    /// Rolls to `now` first, then raises each algo's loss to the larger of its
+    /// current and stored value, and the total to at least the sum over algos.
+    /// Never lowers anything, ignores zero and negative values, and calling it
+    /// twice changes nothing.
+    pub fn restore_daily_loss(&mut self, losses: &BTreeMap<String, Decimal>, now: DateTime<Utc>) {
+        self.roll_to(now);
+        for (algo, loss) in losses {
+            if *loss > Decimal::ZERO {
+                let e = self
+                    .daily_loss_by_algo
+                    .entry(algo.clone())
+                    .or_insert(Decimal::ZERO);
+                *e = (*e).max(*loss);
+            }
+        }
+        let sum = self
+            .daily_loss_by_algo
+            .values()
+            .fold(Decimal::ZERO, |a, v| a.saturating_add(*v));
+        self.daily_loss = self.daily_loss.max(sum);
     }
 
     /// Record a risk refusal occurrence for metrics.
@@ -953,6 +1096,7 @@ impl RiskEngine {
         decision: &Decision,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        self.roll_to(now);
         // Validate basic decision structure
         if let Err(e) = decision.validate() {
             let refusal = RiskRefusal::InvalidOrder {
@@ -1031,7 +1175,7 @@ impl RiskEngine {
                         RefCtx::new(Some(algo_id.as_str()), Some(instrument), Some(now)),
                     ));
                 }
-                self.check_daily_loss(algo_id, now)?;
+                self.check_daily_loss(algo_id, GateOp::Modify, now)?;
                 self.check_otr(algo_id, instrument, now, true)?;
                 self.commit_otr(algo_id, instrument, GateOp::Modify, now);
                 Ok(())
@@ -1069,8 +1213,10 @@ impl RiskEngine {
     /// position book, only reduces a held position (e.g. a Buy covering a short).
     ///
     /// Under `GlobalState::ReduceOnly` the position-free side rule is lifted for this
-    /// order; every other rule (global halt, circuit, algo halt/registry, OTR, reference
-    /// data, notional, daily loss) still applies, and OTR/rate accounting is identical.
+    /// order. It also passes the daily-loss limit and the halt that limit causes, global or
+    /// per algo, so a position can still be closed on a day trading was stopped. Every other
+    /// rule (operator halt, OTR halt, circuit, registry, OTR, reference data, notional) still
+    /// applies, and OTR/rate accounting is identical.
     /// This is the position-aware layer of root ADR 0002 feeding the shared gate (root
     /// ADR 0008); only callers holding real position state may use it.
     pub fn check_order_reducing(
@@ -1087,6 +1233,7 @@ impl RiskEngine {
         now: DateTime<Utc>,
         reduces_position: bool,
     ) -> Result<(), RiskRefusal> {
+        self.roll_to(now);
         // Enforce structural order validation per SEBI & market rules
         if order.algo_id.as_str().trim().is_empty() {
             let refusal = RiskRefusal::InvalidOrder {
@@ -1474,7 +1621,7 @@ impl RiskEngine {
         }
 
         // 7. Maximum Daily Loss Check
-        self.check_daily_loss(algo_id, now)?;
+        self.check_daily_loss(algo_id, op, now)?;
 
         // 8. Order Rate Limit Check (read-only here; recorded on approval below)
         self.check_order_rate(now)?;
@@ -1524,8 +1671,12 @@ impl RiskEngine {
         op: GateOp,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
-        // 1. Global Kill-Switch Check
-        if let GlobalState::Halted { reason, .. } = &self.global_state {
+        let reducing = matches!(op, GateOp::PlaceReducing);
+
+        // 1. Global Kill-Switch Check. The daily-loss limit is the only automatic global
+        // halt; an attested closing order passes it, but never an operator halt.
+        let closing_allowed = reducing && self.global_halt_cause == Some(HaltCause::DailyLoss);
+        if let (false, GlobalState::Halted { reason, .. }) = (closing_allowed, &self.global_state) {
             let r = RiskRefusal::GlobalHalted {
                 reason: reason.clone(),
             };
@@ -1581,10 +1732,15 @@ impl RiskEngine {
             }
         }
 
-        // 2. Per-Algo ID Halt Check (with auto-resume after cooling-off)
-        if let Some(AlgoState::Halted { reason, halted_at }) = self.algo_states.get(algo_id) {
-            // Auto-resume if cooldown period has expired
-            if self.otr_config.halt_cooldown_ms > 0 {
+        // 2. Per-Algo ID Halt Check (with auto-resume after cooling-off). An attested
+        // closing order passes the algo's own daily-loss halt, no other halt.
+        let halt_cause = self.algo_halt_causes.get(algo_id).copied();
+        let closing_allowed = reducing && halt_cause == Some(HaltCause::DailyLoss);
+        if let (false, Some(AlgoState::Halted { reason, halted_at })) =
+            (closing_allowed, self.algo_states.get(algo_id))
+        {
+            // Auto-resume if cooldown period has expired; only for an order-to-trade halt.
+            if halt_cause == Some(HaltCause::LimitBreach) && self.otr_config.halt_cooldown_ms > 0 {
                 let cooldown =
                     chrono::Duration::milliseconds(self.otr_config.halt_cooldown_ms as i64);
                 if now >= *halted_at + cooldown {
@@ -1763,57 +1919,87 @@ impl RiskEngine {
         }
     }
 
-    /// Per-algo daily loss limit; a breach halts only that algo.
+    /// The algo's daily loss and its limit, when the loss has reached the limit.
+    fn algo_loss_over_limit(&self, algo_id: &str) -> Option<(Decimal, Decimal)> {
+        let limit = self.limits.max_daily_loss_per_algo?;
+        let loss = self
+            .daily_loss_by_algo
+            .get(algo_id)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        (loss >= limit).then_some((loss, limit))
+    }
+
+    /// Per-algo daily loss limit; a breach halts only that algo. An attested closing
+    /// order trips the halt too, but is not refused by it.
     fn check_algo_daily_loss(
         &mut self,
         algo_id: &str,
+        op: GateOp,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
-        if let Some(limit) = self.limits.max_daily_loss_per_algo {
-            let loss = self
-                .daily_loss_by_algo
-                .get(algo_id)
-                .copied()
-                .unwrap_or(Decimal::ZERO);
-            if loss >= limit {
-                self.halt_algo_for_breach(
-                    algo_id,
-                    format!("Algo daily loss limit breached: {loss} INR >= {limit} INR limit"),
-                    now,
-                );
-                let r = RiskRefusal::DailyLossExceeded {
-                    current_loss: loss,
-                    limit,
-                };
-                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
-            }
+        let Some((loss, limit)) = self.algo_loss_over_limit(algo_id) else {
+            return Ok(());
+        };
+        let reducing = matches!(op, GateOp::PlaceReducing);
+        // An algo already halted got here as a closing order: do not halt it again.
+        if !self
+            .algo_states
+            .get(algo_id)
+            .is_some_and(AlgoState::is_halted)
+        {
+            self.halt_algo_with(
+                algo_id,
+                format!("Algo daily loss limit breached: {loss} INR >= {limit} INR limit"),
+                now,
+                HaltCause::DailyLoss,
+            );
         }
-        Ok(())
+        if reducing {
+            return Ok(());
+        }
+        let r = RiskRefusal::DailyLossExceeded {
+            current_loss: loss,
+            limit,
+        };
+        Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))))
     }
 
-    /// Step 7: maximum daily loss; a breach trips the global kill-switch.
-    fn check_daily_loss(&mut self, algo_id: &str, now: DateTime<Utc>) -> Result<(), RiskRefusal> {
-        self.check_algo_daily_loss(algo_id, now)?;
+    /// Step 7: maximum daily loss; a breach trips the global kill-switch. An attested
+    /// closing order trips it too, but is not refused by it.
+    fn check_daily_loss(
+        &mut self,
+        algo_id: &str,
+        op: GateOp,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        self.check_algo_daily_loss(algo_id, op, now)?;
         // 7. Maximum Daily Loss Check
-        if let Some(max_loss) = self.limits.max_daily_loss {
-            if self.daily_loss >= max_loss {
-                // Trip global emergency kill-switch per SEBI requirements
-                self.halt_global_for_breach(
-                    format!(
-                        "Daily loss limit breached: {} INR >= {} INR limit",
-                        self.daily_loss, max_loss
-                    ),
-                    now,
-                );
-                let r = RiskRefusal::DailyLossExceeded {
-                    current_loss: self.daily_loss,
-                    limit: max_loss,
-                };
-                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
-            }
+        let Some(max_loss) = self.limits.max_daily_loss else {
+            return Ok(());
+        };
+        if self.daily_loss < max_loss {
+            return Ok(());
         }
-
-        Ok(())
+        // Trip global emergency kill-switch per SEBI requirements
+        if !self.global_state.is_halted() {
+            self.halt_global_with(
+                format!(
+                    "Daily loss limit breached: {} INR >= {} INR limit",
+                    self.daily_loss, max_loss
+                ),
+                now,
+                HaltCause::DailyLoss,
+            );
+        }
+        if matches!(op, GateOp::PlaceReducing) {
+            return Ok(());
+        }
+        let r = RiskRefusal::DailyLossExceeded {
+            current_loss: self.daily_loss,
+            limit: max_loss,
+        };
+        Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))))
     }
 
     /// Zero-allocation pre-trade risk evaluation for the hot path.
@@ -1834,6 +2020,7 @@ impl RiskEngine {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        self.roll_to(now);
         let start_time = crate::metrics::EvalTimer::start();
         let result =
             self.check_order_fast_checks(algo_id, instrument, side, quantity, limit_price, now);

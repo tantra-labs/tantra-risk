@@ -4,7 +4,7 @@ use crate::algo_registry::AlgoRegistrationStatus;
 use crate::engine::RiskEngine;
 use crate::limits::RiskStrictness;
 use crate::otr::OtrTracker;
-use crate::state::{AlgoState, GlobalState, MarketCircuitHalt};
+use crate::state::{AlgoState, GlobalState, HaltCause, MarketCircuitHalt};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
@@ -51,14 +51,43 @@ pub struct RiskSnapshot {
     /// Trading day the day-scoped counters belong to.
     #[serde(default)]
     pub session_day: Option<chrono::NaiveDate>,
+    /// Cause of the global halt, if halted (a halt with no cause counts as operator).
+    #[serde(default)]
+    pub global_halt_cause: Option<HaltCause>,
+    /// Cause of each per-algo halt (a halt with no cause counts as operator).
+    #[serde(default)]
+    pub algo_halt_causes: BTreeMap<String, HaltCause>,
+    /// Whether a limit halt landed on top of an operator reduce-only setting.
+    #[serde(default)]
+    pub reduce_only_before_halt: bool,
+}
+
+impl RiskSnapshot {
+    /// Pick the restore scope for restoring this snapshot at time `now`.
+    ///
+    /// The snapshot's day is its `session_day`, or the trading day of `taken_at`
+    /// when it has none. `Full` when that day is today or later (a day ahead of
+    /// the clock is treated as today: the strict side), else `HaltsOnly`.
+    pub fn scope_at(&self, now: DateTime<Utc>) -> RestoreScope {
+        let day = self
+            .session_day
+            .unwrap_or_else(|| RiskEngine::trading_day(self.taken_at));
+        if day >= RiskEngine::trading_day(now) {
+            RestoreScope::Full
+        } else {
+            RestoreScope::HaltsOnly
+        }
+    }
 }
 
 /// How much of a snapshot to apply on restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RestoreScope {
-    /// Only halts/suspensions: for a snapshot from an earlier trading day
-    /// (until gap 0009 rollover exists).
+    /// Only operator halts, reduce-only, circuit, registry and suspensions: for
+    /// a snapshot from an earlier trading day. Limit-breach halts are dropped
+    /// (a new day lifts them); a global one counts as reduce-only when its
+    /// reduce-only-before-halt flag is set, else as active.
     HaltsOnly,
     /// Halts plus counters, loss, trackers and history: same trading day.
     Full,
@@ -172,6 +201,13 @@ impl RiskEngine {
                 .map(|(k, v)| (k.clone(), *v))
                 .collect(),
             session_day: self.session_day,
+            global_halt_cause: self.global_halt_cause,
+            algo_halt_causes: self
+                .algo_halt_causes
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+            reduce_only_before_halt: self.reduce_only_before_halt,
         }
     }
 
@@ -192,14 +228,43 @@ impl RiskEngine {
             });
         }
 
-        if global_rank(&snapshot.global_state) >= global_rank(&self.global_state) {
-            self.global_state = snapshot.global_state.clone();
-        }
+        self.merge_global(snapshot, scope);
         if self.market_circuit.is_none() {
             self.market_circuit = snapshot.market_circuit.clone();
         }
         for (id, st) in &snapshot.algo_states {
-            if st.is_halted() || !self.algo_states.contains_key(id) {
+            if st.is_halted() {
+                let snap_cause = snapshot
+                    .algo_halt_causes
+                    .get(id)
+                    .copied()
+                    .unwrap_or(HaltCause::Operator);
+                if snap_cause.is_limit() && scope == RestoreScope::HaltsOnly {
+                    continue;
+                }
+                // Keep the current halt when it is the stricter one: operator, then
+                // order-to-trade, then daily loss (which lets closing orders through).
+                let cur_cause = self
+                    .algo_states
+                    .get(id)
+                    .is_some_and(AlgoState::is_halted)
+                    .then(|| {
+                        self.algo_halt_causes
+                            .get(id)
+                            .copied()
+                            .unwrap_or(HaltCause::Operator)
+                    });
+                let keep = match cur_cause {
+                    Some(HaltCause::Operator) => snap_cause.is_limit(),
+                    Some(HaltCause::LimitBreach) => snap_cause == HaltCause::DailyLoss,
+                    Some(HaltCause::DailyLoss) | None => false,
+                };
+                if keep {
+                    continue;
+                }
+                self.algo_states.insert(id.clone(), st.clone());
+                self.algo_halt_causes.insert(id.clone(), snap_cause);
+            } else if !self.algo_states.contains_key(id) {
                 self.algo_states.insert(id.clone(), st.clone());
             }
         }
@@ -222,7 +287,9 @@ impl RiskEngine {
                 *e = (*e).max(*v);
             }
             if self.session_day.is_none() {
-                self.session_day = snapshot.session_day;
+                self.session_day = snapshot
+                    .session_day
+                    .or_else(|| Some(RiskEngine::trading_day(snapshot.taken_at)));
             }
             for (k, v) in &snapshot.cumulative_turnover {
                 let e = self.cumulative_turnover.entry(k.clone()).or_insert(*v);
@@ -264,6 +331,69 @@ impl RiskEngine {
                 .collect();
         }
         Ok(())
+    }
+
+    /// Merge the snapshot's global state without relaxing the current one.
+    ///
+    /// Halt causes travel with the states. When both sides are halted the result
+    /// is an operator halt if either is one (a missing cause counts as operator),
+    /// and that halt's reason is kept. Under `HaltsOnly` a limit-breach halt is
+    /// dropped: it counts as reduce-only when its flag is set, else as active.
+    fn merge_global(&mut self, snapshot: &RiskSnapshot, scope: RestoreScope) {
+        let snap_cause = snapshot
+            .global_state
+            .is_halted()
+            .then(|| snapshot.global_halt_cause.unwrap_or(HaltCause::Operator));
+        let (state, cause, flag) =
+            if snap_cause.is_some_and(HaltCause::is_limit) && scope == RestoreScope::HaltsOnly {
+                let state = if snapshot.reduce_only_before_halt {
+                    GlobalState::ReduceOnly
+                } else {
+                    GlobalState::Active
+                };
+                (state, None, false)
+            } else {
+                (
+                    snapshot.global_state.clone(),
+                    snap_cause,
+                    snapshot.reduce_only_before_halt,
+                )
+            };
+        let snap_rank = global_rank(&state);
+        let cur_rank = global_rank(&self.global_state);
+        if snap_rank > cur_rank {
+            let was_reduce_only = matches!(self.global_state, GlobalState::ReduceOnly);
+            self.global_state = state;
+            self.global_halt_cause = cause;
+            match cause {
+                Some(HaltCause::LimitBreach | HaltCause::DailyLoss) => {
+                    self.reduce_only_before_halt = flag || was_reduce_only;
+                }
+                Some(HaltCause::Operator) => self.reduce_only_before_halt = false,
+                None => {}
+            }
+        } else if snap_rank == 2 && cur_rank == 2 {
+            let cur_cause = self.global_halt_cause.unwrap_or(HaltCause::Operator);
+            match (cur_cause, cause.unwrap_or(HaltCause::Operator)) {
+                (cur, snap) if cur.is_limit() && snap.is_limit() => {
+                    // A daily-loss halt lets closing orders through, so it never replaces
+                    // the stricter limit halt.
+                    if !(cur == HaltCause::LimitBreach && snap == HaltCause::DailyLoss) {
+                        self.global_state = state;
+                        self.global_halt_cause = Some(snap);
+                    }
+                    self.reduce_only_before_halt |= flag;
+                }
+                (HaltCause::Operator, snap) if snap.is_limit() => {
+                    self.global_halt_cause = Some(HaltCause::Operator);
+                }
+                _ => {
+                    self.global_state = state;
+                    self.global_halt_cause = Some(HaltCause::Operator);
+                    self.reduce_only_before_halt = false;
+                }
+            }
+        }
     }
 
     /// Operational status view.

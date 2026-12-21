@@ -21,6 +21,7 @@ by **every** order check path in `RiskEngine`:
 | `check_decision` `ModifyOrder` | refused with `ReduceOnlyViolation` (risk impact cannot be verified without order state) |
 | `check_decision` `CancelOrder` / `CancelAll` | approved (exposure-reducing) |
 | `RiskEngine::validate_sizing_request` | refused with `SizingRiskRefusal::ReduceOnlyViolation` (sizing always establishes new exposure) |
+| `check_order_reducing` (the caller attests the order only reduces a held position) | approved on either side; also passes the daily-loss limit and the halt it causes, never an operator or OTR halt |
 | `resume_global` | restores full approval |
 
 The refusal carries the machine-readable rule name `reduce_only_violation`

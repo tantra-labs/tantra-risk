@@ -10,8 +10,19 @@ use serde::{Deserialize, Serialize};
 pub enum HaltCause {
     /// Manual / operator action; survives session rollover.
     Operator,
-    /// Automatic halt from a limit breach; cleared at rollover.
+    /// Automatic halt from a limit breach other than the daily loss (order-to-trade ratio);
+    /// cleared at rollover.
     LimitBreach,
+    /// Automatic halt from the daily-loss limit; cleared at rollover. The only halt that lets
+    /// an attested closing order through.
+    DailyLoss,
+}
+
+impl HaltCause {
+    /// True for every automatic halt (anything but an operator's).
+    pub fn is_limit(self) -> bool {
+        matches!(self, Self::LimitBreach | Self::DailyLoss)
+    }
 }
 
 /// Global platform trading state.

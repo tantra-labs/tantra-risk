@@ -188,24 +188,25 @@ fn plain_resume_still_works_for_operator_halts() {
 fn halts_emit_state_changes() {
     let rec = Arc::new(Rec::default());
     let mut e = RiskEngine::default().with_observer(rec.clone());
-    e.halt_global("manual", t0());
+    // Breach first: a breach never downgrades an operator halt, so it would be ignored after.
     e.halt_global_for_breach("loss", t0());
+    e.halt_global("manual", t0());
     e.halt_algo("A1", "stop", t0());
     e.halt_algo_for_breach("A2", "otr", t0());
     let got = rec.0.lock().unwrap();
     assert_eq!(got.len(), 4);
     assert_eq!(
         got[0].operator.as_ref().map(|o| o.as_str()),
-        Some("system:halt")
+        Some("system:limit_breach")
     );
     assert_eq!(got[0].scope, StateScope::Global);
     assert_eq!(got[0].from, "active");
-    assert_eq!(got[0].to, "halted: manual");
-    assert_eq!(got[0].reason, "manual");
+    assert_eq!(got[0].to, "halted: loss");
+    assert_eq!(got[0].reason, "loss");
     assert_eq!(got[0].at, t0());
     assert_eq!(
         got[1].operator.as_ref().map(|o| o.as_str()),
-        Some("system:limit_breach")
+        Some("system:halt")
     );
     assert!(got[1].from.starts_with("halted"));
     assert_eq!(got[2].scope, StateScope::Algo("A1".into()));
