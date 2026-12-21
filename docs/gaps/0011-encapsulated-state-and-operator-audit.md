@@ -42,6 +42,9 @@ Any holder of `&mut RiskEngine` (including strategy-adjacent code such as `tantr
 - Make fields private and remove the unaudited `resume_*`/registry methods (breaking; migrate tantra-runtime, tantra-agent-mcp `tools.rs`, tantra-ffi first).
 - Verdict record fields `decision_id`, `inputs_digest` (need upstream decision ids, tantra-core). `RefusalRecord.now` is `None` for clock-less checks (`check_position_concentration`, `check_mis_leverage`, `check_stop_update`, options/concentration gates).
 
+- `set_reduce_only` replaces an operator halt without a record; the trading-state route of `tantra-runtime` (`state.rs`) uses it. Needs an audited `set_reduce_only_by`.
+- Found 2026-12-21: `scrip_halts` (per-scrip order-to-trade halts) are not in `RiskSnapshot`, so a restart drops them. The scrip trackers are restored, so a scrip still over the ratio halts again on its next order.
+
 ## Related
 
 - Root gap 0023 (tamper-evident audit trail unification); `tantra-exec/docs/gaps/0009-audit-wal-integrity.md`.

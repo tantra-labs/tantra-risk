@@ -1,12 +1,19 @@
 # HANDOFF — tantra-risk
 
-**Status**: **Wave 1 provider-side COMPLETE (2026-12-09)** — gaps `0013`, `0014`, `0016` closed; `0009`, `0011`, `0012`, `0015` partially done / consumer-gated (see below). `make prod` & pinned `latency_tail` measured (`p99 = 7.613 µs`, `p99.99 = 31.918 µs`, `max = 95.963 µs` on `taskset -c 0` unisolated host).
-**Date**: 2026-12-09 · Repo: `tantra-risk` · Branch: `main`
+**Status**: the gate starts each trading day itself, and closing orders pass a daily-loss halt (`eddfc31`, gap `0009` closed). Open: `0011`, `0012` (wait for consumers), `0015` (latency, needs an isolated host).
+**Date**: 2026-12-21 · Repo: `tantra-risk` · Branch: `main`
+
+## Day rollover and halt causes (2026-12-21)
+
+- Every check and `record_pnl(algo, pnl, now)` call `roll_to(now)` first, so `now` must be the host's clock, never a quote's or a broker's time: a future time would clear today's losses.
+- `HaltCause`: `Operator` survives the day change; `LimitBreach` (order-to-trade ratio) and `DailyLoss` do not. Only `DailyLoss` lets `check_order_reducing` through.
+- After a restart: `RiskSnapshot::scope_at(now)`, `restore_restrictive`, then `restore_daily_loss` with today's losses from the fill log.
+- Hosts report losses under `tantra-runtime` plan 0017 phase B (open).
 
 ## Phase / Slice Status
 
 - Closed: 0016 `8053aab` (freeze_limits string keys), 0014 `8f6beeb` (commit-on-approve OTR, per-scrip halt, single `refuse()`), 0013 `578f926` (bounded metric labels).
-- Partial: 0012 `074e835` (qualified exchange, `AmbiguousExchange`, typed registry errors; needs `tantra-core` `0018` `Decision` typing), 0009 `28eac02` (windowed OTR, shared `roll_session`; Wave 3/4 consumer migration pending), 0011 `de99133` (limit-breach resume, `on_refusal`; private fields deferred until Wave 3/4 consumer migration), 0015 `bb53b80` (wasm32 clean via feature `prometheus-metrics`; bench mean ~4 µs; `taskset -c 0` pinned desktop `p99 = 7.613 µs`, `p99.99 = 31.918 µs > 15 µs` — isolated host / tail optimization + pushed CI pending).
+- Partial: 0012 `074e835` (qualified exchange, `AmbiguousExchange`, typed registry errors; needs `tantra-core` `0018` `Decision` typing), 0011 `de99133` (limit-breach resume, `on_refusal`; private fields deferred until Wave 3/4 consumer migration), 0015 `bb53b80` (wasm32 clean via feature `prometheus-metrics`; bench mean ~4 µs; `taskset -c 0` pinned desktop `p99 = 7.613 µs`, `p99.99 = 31.918 µs > 15 µs` — isolated host / tail optimization + pushed CI pending).
 - Earlier: gaps 0006/0007, plan 0004 gates, plan 0002.
 
 ## Decisions & Discoveries
@@ -30,7 +37,7 @@
 
 ## Immediate Next Step
 
-- **Wave 3 (`tantra-runtime`) & Wave 4 (`tantra-ffi`) consumer migration**: `otr_for_algo/otr_for_scrip(now)`, `is_breached/warning_ratio(now,&cfg)`, renamed `day_otr/day_order_operations` (`tantra-runtime-actors` `risk.rs`, `runtime-strategy` `dispatch_tests.rs:446`, `tantra-ffi-py` `risk.rs:277`); `resume_*_by` now `Result`; `RiskObserver::on_refusal(&RefusalRecord)`. Then close 0009 and privatize `RiskEngine` fields (0011).
+- 0011: private `RiskEngine` fields and audited resume calls only (root plan 0027 step 6).
 - 0015: confirm/optimize `p99.99 < 15 µs` on an isolated (`isolcpus`) host and push CI. 0012: `tantra-core` `0018` (`Decision::PlaceOrder` typed `InstrumentId`/`AlgoId`).
 
 ## Operating Invariants

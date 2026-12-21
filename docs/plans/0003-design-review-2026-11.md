@@ -20,7 +20,7 @@ Non-goals: merging the two check pipelines and the typed `Result<_, String>` reg
 | 0006 (closed `9bfb3c2`) | Missing reference data fails open | design-flaw | high |
 | 0007 (closed `3408d9d`) | `ModifyOrder` bypasses halts, registry and circuit checks | design-flaw | high |
 | [0008](../gaps/README.md#closed-gaps) | Unbounded `order_history`; O(n) OTR window scans | design-flaw | high |
-| [0009](../gaps/0009-trading-day-rollover.md) | No trading-day rollover; sticky global daily-loss halt | design-flaw | high |
+| 0009 (closed, `eddfc31`) | No trading-day rollover; sticky global daily-loss halt | design-flaw | high |
 | 0010 (closed) | Per-process, multiplied risk state; no persistence | deployment | high |
 | [0011](../gaps/0011-encapsulated-state-and-operator-audit.md) | `pub` mutable state; unaudited resume | design-flaw | medium |
 | [0012](../gaps/0012-decision-exchange-and-algo-id-typing.md) | Hardcoded `Exchange::Nse`; stringly-typed algo ids | design-flaw | medium |
