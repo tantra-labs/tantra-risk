@@ -30,4 +30,4 @@ The engine carries yesterday's loss into today (immediate global halt at open) o
 ## Related
 
 - Root gap 0020 (time semantics: IST trading day vs UTC, missing day rollover); tantra-core calendar session model.
-- [0008](0008-bounded-rate-windows.md) (reset hook), [0011](0011-encapsulated-state-and-operator-audit.md) (halt cause and resume authorisation).
+- [0008](README.md#closed-gaps) (reset hook), [0011](0011-encapsulated-state-and-operator-audit.md) (halt cause and resume authorisation).

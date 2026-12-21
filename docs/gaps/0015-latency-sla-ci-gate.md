@@ -14,7 +14,7 @@
 
 ## Why
 
-The headline contract of the crate is unenforced: any change (including those proposed in 0006 (closed `9bfb3c2`) to [0014](0014-otr-accounting-order.md)) can silently regress latency. The allocation claim is false on the `check_order` / `check_decision` path, and span creation alone costs several microseconds.
+The headline contract of the crate is unenforced: any change (including those proposed in 0006 (closed `9bfb3c2`) to [0014](README.md#closed-gaps)) can silently regress latency. The allocation claim is false on the `check_order` / `check_decision` path, and span creation alone costs several microseconds.
 
 ## How to close it
 
@@ -35,4 +35,4 @@ The headline contract of the crate is unenforced: any change (including those pr
 ## Related
 
 - Root gap 0024 (no CI for 7 Rust repos), root plan 0023 (build/CI/release engineering); root plan 0019 P3.2 (pipelines), P1.4 (`Instant`).
-- [0008](0008-bounded-rate-windows.md).
+- [0008](README.md#closed-gaps).

@@ -1,7 +1,7 @@
 # 0003 — tantra-risk design review (2026-11): fail-closed gating, bounded state & shared persistent limits
 
 **Status**: Proposed (2026-11-23)
-**Scope**: `tantra-risk` · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
+**Scope**: `tantra-risk` · **Umbrella**: root plan 0027 (which replaced 0021)
 
 ## 0. Executive Summary & Objective
 
@@ -19,13 +19,13 @@ Non-goals: merging the two check pipelines and the typed `Result<_, String>` reg
 |---|---|---|---|
 | 0006 (closed `9bfb3c2`) | Missing reference data fails open | design-flaw | high |
 | 0007 (closed `3408d9d`) | `ModifyOrder` bypasses halts, registry and circuit checks | design-flaw | high |
-| [0008](../gaps/0008-bounded-rate-windows.md) | Unbounded `order_history`; O(n) OTR window scans | design-flaw | high |
+| [0008](../gaps/README.md#closed-gaps) | Unbounded `order_history`; O(n) OTR window scans | design-flaw | high |
 | [0009](../gaps/0009-trading-day-rollover.md) | No trading-day rollover; sticky global daily-loss halt | design-flaw | high |
 | 0010 (closed) | Per-process, multiplied risk state; no persistence | deployment | high |
 | [0011](../gaps/0011-encapsulated-state-and-operator-audit.md) | `pub` mutable state; unaudited resume | design-flaw | medium |
 | [0012](../gaps/0012-decision-exchange-and-algo-id-typing.md) | Hardcoded `Exchange::Nse`; stringly-typed algo ids | design-flaw | medium |
-| [0013](../gaps/0013-metrics-label-cardinality.md) | Unbounded Prometheus label cardinality | design-flaw | medium |
-| [0014](../gaps/0014-otr-accounting-order.md) | Side effects recorded before later checks reject | design-flaw | medium |
+| [0013](../gaps/README.md#closed-gaps) | Unbounded Prometheus label cardinality | design-flaw | medium |
+| [0014](../gaps/README.md#closed-gaps) | Side effects recorded before later checks reject | design-flaw | medium |
 | [0015](../gaps/0015-latency-sla-ci-gate.md) | Latency SLA not enforced in CI | deployment | medium |
 
 Plan-only items (no standalone gap doc):
