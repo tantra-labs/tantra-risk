@@ -1,6 +1,6 @@
 # 0011 — All `RiskEngine` state is `pub` and mutable; resume has no authorisation or audit record
 
-**Status**: open
+**Status**: open — being closed in root plan 0027 step 6 (design below)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0003](../plans/0003-design-review-2026-11.md)
 
@@ -44,6 +44,26 @@ Any holder of `&mut RiskEngine` (including strategy-adjacent code such as `tantr
 
 - `set_reduce_only` replaces an operator halt without a record; the trading-state route of `tantra-runtime` (`state.rs`) uses it. Needs an audited `set_reduce_only_by`.
 - Found 2026-12-21: `scrip_halts` (per-scrip order-to-trade halts) are not in `RiskSnapshot`, so a restart drops them. The scrip trackers are restored, so a scrip still over the ratio halts again on its next order.
+
+## Design for closing it (2026-12-22, root plan 0027 step 6)
+
+Three commits in order, so every repo builds after each one:
+
+**A. Additive, in `tantra-risk`.**
+- Read accessors: `global_halt_cause()`, `algo_halt_cause(algo)`, `daily_loss_for_algo(algo)`, `otr_config()`, `price_band(id) -> Option<PriceBand>`, `price_band_count()`, `market_circuit()`, `session_day()`, `reduce_only_before_halt()`, `algo_registry() -> &AlgoIdRegistry`, `tracked_algo_count()`, `tracked_scrip_count()`.
+- Configuration setters (not audited; limits are configuration, not halt state): `set_limits(RiskLimits)`, `set_freeze_limit(InstrumentId, Quantity)`, `set_otr_config(OtrConfig)`. No `&mut` accessors.
+- `OperatorId::service(&'static str)` builds `service:<name>` for composition roots and tests (never empty).
+- `set_reduce_only_by(operator, now) -> StateChange`. Under a limit halt it does not lift the halt: it records the operator's choice (`reduce_only_before_halt = true`), so the halt lifts to reduce-only.
+- `resume_scrip_by(operator, instrument, now) -> StateChange` with new `StateScope::Scrip(String)`. `resume_limit_halts_by` also clears scrip halts (one record per scrip), as the unaudited `resume_limit_halts` does.
+
+**B. Consumers move to A** (`tantra-runtime`, `tantra-exec` tests, `tantra-agent` tests, `tantra-ffi`).
+- Runtime: `RiskMsg::ResumeAlgo`/`ResumeGlobal` carry an `OperatorId`; a refused resume is logged and changes nothing. Composition roots register algos through `register_algo_by` with a service operator.
+- `PUT /trading-state` (operator's decision 2026-12-22): `active` or `reducing` while a limit halt is in force answers 409, unless the request sets the new field `override_limit_halt: true`, which lifts it through `resume_limit_halts_by`. The operator is the caller's token id, or `service:rest-anonymous` without auth. Remote replica events and the start-up state never override. REST contract change: regenerate `openapi.v2.json`, `tantra-ui-web` types, the Python client models and the docs reference (plan 0027 rule 7).
+- FFI: Python `RiskEngine` mutators take `operator` and `ts_iso`; `resume_global` raises on a limit halt; new `resume_limit_halts(operator, ts_iso)`. `StrategyRunner.register_algo(algo_id)` keeps its signature (a backtest harness; service operator, clock read at the boundary).
+
+**C. Breaking, in `tantra-risk`.** All engine fields private (`pub(crate)` only where another module of the crate needs them); the unaudited `resume_global`, `resume_algo`, `resume_limit_halts`, `resume_scrip`, `set_reduce_only`, `register_algo`, `suspend_algo`, `reactivate_algo`, `unregister_algo` leave the public API (private helpers stay where internal code uses them). Crate tests and benches set up state through the public API or `RiskSnapshot`.
+
+Not in this step: `decision_id` and `inputs_digest` on refusal records (gap 0012, plan 0027 step 9/10); `scrip_halts` in `RiskSnapshot` (needs the schema batch, step 9); halts stay unaudited-callable (they only make trading safer).
 
 ## Related
 
