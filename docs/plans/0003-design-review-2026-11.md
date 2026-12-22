@@ -22,7 +22,7 @@ Non-goals: merging the two check pipelines and the typed `Result<_, String>` reg
 | [0008](../gaps/README.md#closed-gaps) | Unbounded `order_history`; O(n) OTR window scans | design-flaw | high |
 | 0009 (closed, `eddfc31`) | No trading-day rollover; sticky global daily-loss halt | design-flaw | high |
 | 0010 (closed) | Per-process, multiplied risk state; no persistence | deployment | high |
-| [0011](../gaps/0011-encapsulated-state-and-operator-audit.md) | `pub` mutable state; unaudited resume | design-flaw | medium |
+| 0011 (closed 2026-12-22; leftovers [0018](../gaps/0018-operator-audit-leftovers.md)) | `pub` mutable state; unaudited resume | design-flaw | medium |
 | [0012](../gaps/0012-decision-exchange-and-algo-id-typing.md) | Hardcoded `Exchange::Nse`; stringly-typed algo ids | design-flaw | medium |
 | [0013](../gaps/README.md#closed-gaps) | Unbounded Prometheus label cardinality | design-flaw | medium |
 | [0014](../gaps/README.md#closed-gaps) | Side effects recorded before later checks reject | design-flaw | medium |
