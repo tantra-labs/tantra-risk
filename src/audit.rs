@@ -34,6 +34,12 @@ impl OperatorId {
         Self(marker.to_string())
     }
 
+    /// Identity for composition roots, background services and tests
+    /// (`service:{name}`, never empty).
+    pub fn service(name: &'static str) -> Self {
+        Self(format!("service:{name}"))
+    }
+
     /// The id as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -50,6 +56,8 @@ pub enum StateScope {
     Algo(String),
     /// SEBI algo registry entry.
     Registry(String),
+    /// Per-scrip halt (instrument display form).
+    Scrip(String),
 }
 
 /// Audit record of one state transition (who, when, from, to, why).

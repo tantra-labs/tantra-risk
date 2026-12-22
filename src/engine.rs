@@ -560,6 +560,128 @@ impl RiskEngine {
         c
     }
 
+    /// Cause of the current global halt, if any.
+    pub fn global_halt_cause(&self) -> Option<HaltCause> {
+        self.global_halt_cause
+    }
+
+    /// Cause of an algo's halt, if any.
+    pub fn algo_halt_cause(&self, algo_id: &str) -> Option<HaltCause> {
+        self.algo_halt_causes.get(algo_id).copied()
+    }
+
+    /// Daily realized loss of one algo (zero when absent).
+    pub fn daily_loss_for_algo(&self, algo_id: &str) -> Decimal {
+        self.daily_loss_by_algo
+            .get(algo_id)
+            .copied()
+            .unwrap_or(Decimal::ZERO)
+    }
+
+    /// Configured order-to-trade configuration.
+    pub fn otr_config(&self) -> &OtrConfig {
+        &self.otr_config
+    }
+
+    /// Price band configured for an instrument.
+    pub fn price_band(&self, instrument: &InstrumentId) -> Option<PriceBand> {
+        self.price_bands.get(instrument).copied()
+    }
+
+    /// Number of configured price bands.
+    pub fn price_band_count(&self) -> usize {
+        self.price_bands.len()
+    }
+
+    /// Active market-wide circuit halt, if any.
+    pub fn market_circuit(&self) -> Option<&MarketCircuitHalt> {
+        self.market_circuit.as_ref()
+    }
+
+    /// Current session day, if set.
+    pub fn session_day(&self) -> Option<NaiveDate> {
+        self.session_day
+    }
+
+    /// Whether a limit halt will lift to reduce-only.
+    pub fn reduce_only_before_halt(&self) -> bool {
+        self.reduce_only_before_halt
+    }
+
+    /// The SEBI algo-id registry.
+    pub fn algo_registry(&self) -> &AlgoIdRegistry {
+        &self.algo_registry
+    }
+
+    /// Number of per-algo OTR trackers.
+    pub fn tracked_algo_count(&self) -> usize {
+        self.algo_trackers.len()
+    }
+
+    /// Number of per-scrip OTR trackers.
+    pub fn tracked_scrip_count(&self) -> usize {
+        self.scrip_trackers.len()
+    }
+
+    /// Replace the hard limits. Limits are configuration, not halt state, so
+    /// this is not audited.
+    pub fn set_limits(&mut self, limits: RiskLimits) {
+        self.limits = limits;
+    }
+
+    /// Set one instrument's freeze limit. Configuration, not halt state; not audited.
+    pub fn set_freeze_limit(&mut self, instrument: InstrumentId, quantity: Quantity) {
+        self.limits.freeze_limits.insert(instrument, quantity);
+    }
+
+    /// Replace the OTR configuration. Configuration, not halt state; not audited.
+    pub fn set_otr_config(&mut self, config: OtrConfig) {
+        self.otr_config = config;
+    }
+
+    /// Audited reduce-only. Under a limit halt the halt is kept and the
+    /// engine lifts to reduce-only when the limit halt is resumed.
+    pub fn set_reduce_only_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let from = Self::global_label(&self.global_state);
+        let to = if self.global_halt_cause.is_some_and(HaltCause::is_limit) {
+            self.reduce_only_before_halt = true;
+            format!("{from} (reduce_only when the limit halt lifts)")
+        } else {
+            self.set_reduce_only();
+            "reduce_only".to_string()
+        };
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Global,
+            from,
+            to,
+            "set_reduce_only",
+        )
+    }
+
+    /// Audited [`Self::resume_scrip`].
+    pub fn resume_scrip_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        instrument: &InstrumentId,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let was = self.scrip_halts.remove(instrument).is_some();
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Scrip(instrument.to_string()),
+            if was { "halted" } else { "active" }.to_string(),
+            "active".to_string(),
+            "resume_scrip",
+        )
+    }
+
     /// Current global trading state.
     pub fn global_state(&self) -> &GlobalState {
         &self.global_state
@@ -698,6 +820,23 @@ impl RiskEngine {
         ids.sort();
         for id in ids {
             out.push(self.resume_algo_audited(operator, &id, now));
+        }
+        let mut scrips: Vec<(String, InstrumentId)> = self
+            .scrip_halts
+            .keys()
+            .map(|i| (i.to_string(), i.clone()))
+            .collect();
+        scrips.sort_by(|a, b| a.0.cmp(&b.0));
+        for (label, inst) in scrips {
+            self.scrip_halts.remove(&inst);
+            out.push(self.audited(
+                now,
+                operator,
+                crate::audit::StateScope::Scrip(label),
+                "halted".to_string(),
+                "active".to_string(),
+                "resume_limit_halts",
+            ));
         }
         out
     }
