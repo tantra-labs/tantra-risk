@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(feature = "prometheus-metrics"), allow(unused_imports))]
 
+mod support;
+
 use chrono::Utc;
 use rust_decimal::Decimal;
 
@@ -286,7 +288,7 @@ fn test_prometheus_metrics_lifecycle() {
 #[test]
 fn test_opentelemetry_w3c_traceparent_propagation() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("trace-algo");
+    support::register(&mut engine, "trace-algo");
     let now = Utc::now();
 
     // Create a request with W3C distributed trace context
@@ -319,10 +321,7 @@ fn test_opentelemetry_w3c_traceparent_propagation() {
 fn test_suggest_freeze_slices_exact_arithmetic() {
     let mut engine = RiskEngine::default();
     let inst = InstrumentId::try_new(Exchange::Nse, "NIFTY").unwrap();
-    engine
-        .limits
-        .freeze_limits
-        .insert(inst.clone(), Quantity::from_u64(1800));
+    engine.set_freeze_limit(inst.clone(), Quantity::from_u64(1800));
 
     // Case 1: No freeze limit configured for scrip -> returns 1
     let other_inst = InstrumentId::try_new(Exchange::Nse, "SBIN").unwrap();
@@ -385,17 +384,29 @@ fn test_check_position_concentration_boundaries() {
     );
 
     // Configure 20% limit
-    engine.limits.max_position_concentration_pct = Some(Decimal::from(20));
+    {
+        let mut l = engine.limits().clone();
+        l.max_position_concentration_pct = Some(Decimal::from(20));
+        engine.set_limits(l);
+    }
 
     // Zero or negative equity -> Ok under Permissive (avoid division by zero)
-    engine.limits.strictness = RiskStrictness::Permissive;
+    {
+        let mut l = engine.limits().clone();
+        l.strictness = RiskStrictness::Permissive;
+        engine.set_limits(l);
+    }
     assert!(
         engine
             .check_position_concentration(&inst, Decimal::from(100_000), Decimal::ZERO)
             .is_ok()
     );
     // ...but fails closed by default (gap 0006).
-    engine.limits.strictness = RiskStrictness::FailClosed;
+    {
+        let mut l = engine.limits().clone();
+        l.strictness = RiskStrictness::FailClosed;
+        engine.set_limits(l);
+    }
     assert!(matches!(
         engine.check_position_concentration(&inst, Decimal::from(100_000), Decimal::ZERO),
         Err(RiskRefusal::MissingReferenceData { .. })
@@ -439,17 +450,29 @@ fn test_check_mis_leverage_boundaries() {
     );
 
     // Configure 5.0x leverage ceiling
-    engine.limits.max_mis_leverage = Some(Decimal::from(5));
+    {
+        let mut l = engine.limits().clone();
+        l.max_mis_leverage = Some(Decimal::from(5));
+        engine.set_limits(l);
+    }
 
     // Zero equity -> Ok under Permissive
-    engine.limits.strictness = RiskStrictness::Permissive;
+    {
+        let mut l = engine.limits().clone();
+        l.strictness = RiskStrictness::Permissive;
+        engine.set_limits(l);
+    }
     assert!(
         engine
             .check_mis_leverage(Decimal::from(1_000_000), Decimal::ZERO)
             .is_ok()
     );
     // ...but fails closed by default (gap 0006).
-    engine.limits.strictness = RiskStrictness::FailClosed;
+    {
+        let mut l = engine.limits().clone();
+        l.strictness = RiskStrictness::FailClosed;
+        engine.set_limits(l);
+    }
     assert!(matches!(
         engine.check_mis_leverage(Decimal::from(1_000_000), Decimal::ZERO),
         Err(RiskRefusal::MissingReferenceData { .. })
@@ -479,7 +502,7 @@ fn test_check_order_fast_all_refusal_variants() {
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
     let mut engine = RiskEngine::default();
-    engine.register_algo("fast-algo");
+    support::register(&mut engine, "fast-algo");
 
     // 1. Success path
     assert!(
@@ -541,7 +564,7 @@ fn test_check_order_fast_all_refusal_variants() {
 
     // 5. Price band violation
     let mut pb_engine = engine.clone();
-    pb_engine.price_bands.insert(
+    pb_engine.set_price_band(
         inst.clone(),
         PriceBand::try_new(
             Price::try_new(Decimal::from(3000)).unwrap(),
@@ -564,7 +587,11 @@ fn test_check_order_fast_all_refusal_variants() {
 
     // 6. Max quantity exceeded
     let mut q_engine = engine.clone();
-    q_engine.limits.max_quantity_per_order = Some(Quantity::from_u64(100));
+    {
+        let mut l = q_engine.limits().clone();
+        l.max_quantity_per_order = Some(Quantity::from_u64(100));
+        q_engine.set_limits(l);
+    }
     assert!(matches!(
         q_engine.check_order_fast(
             "fast-algo",
@@ -579,10 +606,7 @@ fn test_check_order_fast_all_refusal_variants() {
 
     // 7. Freeze limit exceeded
     let mut f_engine = engine.clone();
-    f_engine
-        .limits
-        .freeze_limits
-        .insert(inst.clone(), Quantity::from_u64(500));
+    f_engine.set_freeze_limit(inst.clone(), Quantity::from_u64(500));
     assert!(matches!(
         f_engine.check_order_fast(
             "fast-algo",
@@ -597,7 +621,11 @@ fn test_check_order_fast_all_refusal_variants() {
 
     // 8. Max notional exceeded
     let mut n_engine = engine.clone();
-    n_engine.limits.max_notional_per_order = Some(Decimal::from(100_000));
+    {
+        let mut l = n_engine.limits().clone();
+        l.max_notional_per_order = Some(Decimal::from(100_000));
+        n_engine.set_limits(l);
+    }
     assert!(matches!(
         n_engine.check_order_fast(
             "fast-algo",
@@ -612,8 +640,12 @@ fn test_check_order_fast_all_refusal_variants() {
 
     // 9. Daily loss exceeded
     let mut d_engine = engine.clone();
-    d_engine.limits.max_daily_loss = Some(Decimal::from(50_000));
-    d_engine.daily_loss = Decimal::from(50_000);
+    d_engine.record_realized_loss(Decimal::from(50_000));
+    {
+        let mut l = d_engine.limits().clone();
+        l.max_daily_loss = Some(Decimal::from(50_000));
+        d_engine.set_limits(l);
+    }
     assert!(matches!(
         d_engine.check_order_fast(
             "fast-algo",

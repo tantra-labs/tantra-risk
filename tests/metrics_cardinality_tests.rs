@@ -4,6 +4,8 @@
 
 #![cfg(feature = "prometheus-metrics")]
 
+mod support;
+
 use chrono::{DateTime, Duration, Utc};
 use tantra_core::{Exchange, InstrumentId, OrderSide, Quantity};
 use tantra_risk::metrics::{MAX_SCRIP_LABELS, OTHER_SCRIP_LABEL, UNREGISTERED_ALGO_LABEL};
@@ -32,7 +34,7 @@ fn has_label(value: &str) -> bool {
 #[test]
 fn bogus_algo_ids_and_scrips_do_not_grow_series() {
     let mut engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    engine.register_algo("real-algo");
+    support::register(&mut engine, "real-algo");
     let mut now: DateTime<Utc> = Utc::now();
     let qty = Quantity::from_u64(1);
     let reliance = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
@@ -95,7 +97,7 @@ fn check_order_path_bounds_series_and_caps_scrips() {
             ..Default::default()
         },
     );
-    engine.register_algo("real-algo-2");
+    support::register(&mut engine, "real-algo-2");
     let mut now: DateTime<Utc> = Utc::now();
     let mk = |i: u128, sym: &str, algo: &str| {
         OrderRequest::with_id(

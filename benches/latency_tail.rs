@@ -13,7 +13,7 @@ use std::time::Instant;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId, OrderSide, Quantity};
-use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
+use tantra_risk::{OperatorId, OtrConfig, RiskEngine, RiskLimits};
 
 const WARMUP: usize = 10_000;
 const SAMPLES: usize = 1_000_000;
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(RiskLimits::default(), otr);
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let instrument = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
     let qty = Quantity::from_u64(10);
     let mut now = Utc::now();

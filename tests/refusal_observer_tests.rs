@@ -1,5 +1,7 @@
 //! Gap 0011: `RiskObserver::on_refusal` wiring and golden JSON vectors.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use std::sync::{Arc, Mutex};
 use tantra_core::*;
@@ -54,7 +56,7 @@ fn unregistered_and_algo_halt_refusals_are_observed() {
     let mut e =
         RiskEngine::new(RiskLimits::default(), OtrConfig::default()).with_observer(rec.clone());
     assert!(fast(&mut e, "NOPE", t0()).is_err());
-    e.register_algo("A1");
+    support::register(&mut e, "A1");
     e.halt_algo("A1", "stop", t0());
     assert!(fast(&mut e, "A1", t0()).is_err());
     let got = rec.0.lock().unwrap();
@@ -73,7 +75,7 @@ fn quantity_refusal_carries_instrument() {
         ..RiskLimits::default()
     };
     let mut e = RiskEngine::new(limits, OtrConfig::default()).with_observer(rec.clone());
-    e.register_algo("A1");
+    support::register(&mut e, "A1");
     let r = e.check_order_fast(
         "A1",
         &inst(),

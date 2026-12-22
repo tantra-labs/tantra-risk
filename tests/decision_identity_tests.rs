@@ -1,5 +1,7 @@
 //! Gap 0012 item 2/3: `PlaceOrder` exchange resolution and typed algo-registry errors.
 
+mod support;
+
 use chrono::{DateTime, Utc};
 use proptest::prelude::*;
 use tantra_core::{Decision, Exchange, InstrumentId, OrderSide, Price, PriceBand, Quantity};
@@ -23,7 +25,7 @@ fn engine_with_freeze(entries: &[(Exchange, &str, u64)]) -> RiskEngine {
         l.freeze_limits.insert(id(*ex, s), Quantity::from_u64(*q));
     }
     let mut e = RiskEngine::new(l, OtrConfig::default());
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
     e
 }
 

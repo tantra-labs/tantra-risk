@@ -3,6 +3,8 @@
 //! Ensures the risk engine never panics or yields false-positive approvals
 //! under randomized order streams, adversarial inputs, and edge-case scenarios.
 
+mod support;
+
 use chrono::Utc;
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -50,7 +52,7 @@ proptest! {
         algo_id in "[a-z0-9-]{1,20}",
     ) {
         let mut engine = RiskEngine::default();
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
         let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, algo_id);
         let now = Utc::now();
 
@@ -87,7 +89,7 @@ proptest! {
         algo_id in "[a-z0-9-]{1,20}",
     ) {
         let mut engine = RiskEngine::default();
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
         let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, Quantity::ZERO, algo_id);
         let now = Utc::now();
 
@@ -127,7 +129,7 @@ proptest! {
         algo_id in "[a-z0-9-]{1,20}",
     ) {
         let mut engine = RiskEngine::default();
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
         let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, algo_id);
         let now = Utc::now();
 
@@ -144,7 +146,7 @@ proptest! {
         algo_id in "[a-z0-9-]{1,20}",
     ) {
         let mut engine = RiskEngine::default();
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         // Set a tight price band: 1000 to 2000
         let band = tantra_core::PriceBand::try_new(
@@ -189,7 +191,7 @@ proptest! {
         let mut limits = RiskLimits::default();
         limits.freeze_limits.insert(instrument.clone(), Quantity::from_u64(100));
         let mut engine = RiskEngine::new(limits, OtrConfig::default());
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         // Order exceeding freeze limit should be rejected
         let req_over = OrderRequest::with_id(uuid::Uuid::from_u128(1),
@@ -228,7 +230,7 @@ proptest! {
             ..Default::default()
         };
         let mut engine = RiskEngine::new(limits, OtrConfig::default());
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         // Record loss that exceeds the limit
         engine.record_realized_loss(Decimal::from(150000)); // ₹1,50,000 > ₹1,00,000
@@ -258,7 +260,7 @@ proptest! {
             halt_cooldown_ms: 0, // No auto-resume in this test
         };
         let mut engine = RiskEngine::new(limits, otr_config);
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, OrderSide::Buy, OrderType::Market, Quantity::from_u64(1), algo_id.clone());
         let now = Utc::now();
@@ -286,7 +288,7 @@ proptest! {
         algo_id in "[a-z0-9-]{1,20}",
     ) {
         let mut engine = RiskEngine::default();
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         let now = Utc::now();
         let resume_at = now + chrono::Duration::minutes(60);
@@ -306,7 +308,7 @@ proptest! {
         algo_id in "[a-z0-9-]{1,20}",
     ) {
         let mut engine = RiskEngine::default();
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         let now = Utc::now();
         engine.halt_global("SEBI regulatory query", now);
@@ -328,10 +330,10 @@ proptest! {
         algo_id in "[a-z0-9-]{1,20}",
     ) {
         let mut engine_fast = RiskEngine::default();
-        engine_fast.register_algo(algo_id.clone());
+        support::register(&mut engine_fast, &algo_id);
 
         let mut engine_slow = RiskEngine::default();
-        engine_slow.register_algo(algo_id.clone());
+        support::register(&mut engine_slow, &algo_id);
 
         let req = OrderRequest::with_id(uuid::Uuid::from_u128(1), instrument, side, order_type, qty, algo_id.clone());
         let now = Utc::now();
@@ -368,7 +370,7 @@ proptest! {
             halt_cooldown_ms: 0,
         };
         let mut engine = RiskEngine::new(limits, otr_config);
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         let now = Utc::now();
 
@@ -436,7 +438,7 @@ proptest! {
             halt_cooldown_ms: 1000, // 1 second cooldown
         };
         let mut engine = RiskEngine::new(limits, otr_config);
-        engine.register_algo(algo_id.clone());
+        support::register(&mut engine, &algo_id);
 
         let now = Utc::now();
         let req = OrderRequest::with_id(uuid::Uuid::from_u128(1),

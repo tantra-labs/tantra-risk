@@ -76,7 +76,7 @@ impl SharedRiskEngine {
 
     /// The trading day the engine last rolled to, if any.
     pub fn session_day(&self) -> Option<NaiveDate> {
-        self.read(|e| e.session_day)
+        self.read(|e| e.session_day())
     }
 
     /// Roll day-scoped state to `day`; idempotent (see [`RiskEngine::roll_session`]).

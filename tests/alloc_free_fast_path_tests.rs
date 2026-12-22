@@ -3,6 +3,8 @@
 //! Own test binary with a counting global allocator; a single `#[test]` keeps
 //! the counter free of cross-test pollution.
 
+mod support;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -51,7 +53,7 @@ fn check_order_fast_approve_path_is_allocation_free() {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(RiskLimits::default(), otr);
-    engine.register_algo("bench-algo");
+    support::register(&mut engine, "bench-algo");
     let instrument = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
     let mut now: DateTime<Utc> = Utc::now();
 

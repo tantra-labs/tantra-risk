@@ -6,7 +6,7 @@
 use chrono::Utc;
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use tantra_core::{Exchange, InstrumentId, OrderRequest, OrderSide, OrderType, Price, Quantity};
-use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
+use tantra_risk::{OperatorId, OtrConfig, RiskEngine, RiskLimits};
 
 fn make_order_request(algo_id: &str, symbol: &str, qty: u64) -> OrderRequest {
     OrderRequest::with_id(
@@ -22,7 +22,7 @@ fn make_order_request(algo_id: &str, symbol: &str, qty: u64) -> OrderRequest {
 /// Benchmark: Basic order check with no limits configured.
 fn bench_check_order_basic(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let req = make_order_request("bench-algo", "RELIANCE", 10);
     let mut now = Utc::now();
 
@@ -38,7 +38,7 @@ fn bench_check_order_basic(c: &mut Criterion) {
 /// Benchmark: Order check with price band validation.
 fn bench_check_order_with_price_band(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let band = tantra_core::PriceBand::try_new(
         Price::from_rupees("2000.00").unwrap(),
         Price::from_rupees("3000.00").unwrap(),
@@ -64,7 +64,7 @@ fn bench_check_order_with_price_band(c: &mut Criterion) {
 /// Benchmark: Order check with OTR tracking (multiple orders).
 fn bench_check_order_with_otr(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let req = make_order_request("bench-algo", "RELIANCE", 10);
     let mut now = Utc::now();
 
@@ -85,7 +85,7 @@ fn bench_check_order_with_freeze_limit(c: &mut Criterion) {
         Quantity::from_u64(1800),
     );
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let req = make_order_request("bench-algo", "NIFTY", 100);
     let mut now = Utc::now();
 
@@ -105,7 +105,7 @@ fn bench_check_order_with_notional_limit(c: &mut Criterion) {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let req = OrderRequest::with_id(
         uuid::Uuid::from_u128(1),
         InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
@@ -128,7 +128,7 @@ fn bench_check_order_with_notional_limit(c: &mut Criterion) {
 /// Benchmark: check_order_fast (zero-allocation path) with pre-registered algo.
 fn bench_check_order_fast(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let mut now = Utc::now();
 
     c.bench_function("check_order_fast", |b| {
@@ -150,7 +150,7 @@ fn bench_check_order_fast(c: &mut Criterion) {
 /// Benchmark: Multiple sequential order checks (realistic throughput scenario).
 fn bench_sequential_order_checks(c: &mut Criterion) {
     let mut engine = RiskEngine::default();
-    engine.register_algo("bench-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
     let mut now = Utc::now();
 
     c.bench_function("sequential_order_checks", |b| {
@@ -177,7 +177,7 @@ fn bench_otr_breach(c: &mut Criterion) {
         halt_cooldown_ms: 0,
     };
     let mut engine = RiskEngine::new(limits, otr_config);
-    engine.register_algo("breach-algo");
+    let _ = engine.register_algo_by(&OperatorId::service("bench"), "breach-algo", Utc::now());
     let req = make_order_request("breach-algo", "WIPRO", 1);
     let mut now = Utc::now();
 

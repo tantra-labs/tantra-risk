@@ -1,3 +1,5 @@
+mod support;
+
 use chrono::Utc;
 use rust_decimal::Decimal;
 use tantra_core::*;
@@ -6,7 +8,7 @@ use tantra_risk::*;
 #[test]
 fn test_global_kill_switch() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let req = OrderRequest::with_id(
         uuid::Uuid::from_u128(1),
@@ -28,15 +30,15 @@ fn test_global_kill_switch() {
     assert!(matches!(res, Err(RiskRefusal::GlobalHalted { .. })));
 
     // Resume
-    engine.resume_global();
+    engine.resume_global_by(&support::op(), Utc::now()).unwrap();
     assert!(engine.check_order(&req, now).is_ok());
 }
 
 #[test]
 fn test_per_algo_halt() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("erratic-algo");
-    engine.register_algo("good-algo");
+    support::register(&mut engine, "erratic-algo");
+    support::register(&mut engine, "good-algo");
     let now = Utc::now();
 
     let req_bad = OrderRequest::with_id(
@@ -69,7 +71,7 @@ fn test_per_algo_halt() {
 #[test]
 fn test_circuit_limits_and_price_bands() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
 
@@ -125,7 +127,7 @@ fn test_circuit_limits_and_price_bands() {
 #[test]
 fn test_market_circuit_breaker() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-index");
+    support::register(&mut engine, "algo-index");
     let now = Utc::now();
     let req = OrderRequest::with_id(
         uuid::Uuid::from_u128(1),
@@ -216,7 +218,7 @@ fn test_sebi_otr_circuit_breaker() {
     };
 
     let mut engine = RiskEngine::new(limits, otr_config);
-    engine.register_algo("high-frequency-spammer");
+    support::register(&mut engine, "high-frequency-spammer");
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "WIPRO").unwrap();
 
@@ -255,7 +257,7 @@ fn test_sebi_otr_circuit_breaker() {
 #[test]
 fn test_order_rate_limiter() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-rate");
+    support::register(&mut engine, "algo-rate");
     let limits = RiskLimits {
         order_rate_limit: Some(OrderRateLimit {
             max_orders: 3,
@@ -266,7 +268,7 @@ fn test_order_rate_limiter() {
     // Need to recreate engine with limits - but we already registered algo
     // Let's just create a new engine
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
-    engine.register_algo("algo-rate");
+    support::register(&mut engine, "algo-rate");
     let now = Utc::now();
     let req = OrderRequest::with_id(
         uuid::Uuid::from_u128(1),
@@ -293,7 +295,7 @@ fn test_order_rate_limiter() {
 #[test]
 fn test_otn_sliding_window() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("spammer");
+    support::register(&mut engine, "spammer");
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "WIPRO").unwrap();
 
@@ -323,8 +325,13 @@ fn test_otn_sliding_window() {
 #[test]
 fn test_algo_registry_suspend() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("suspended-algo");
-    engine.suspend_algo("suspended-algo", "SEBI violation");
+    support::register(&mut engine, "suspended-algo");
+    let _ = engine.suspend_algo_by(
+        &support::op(),
+        "suspended-algo",
+        "SEBI violation",
+        Utc::now(),
+    );
     let now = Utc::now();
 
     let req = OrderRequest::with_id(
@@ -340,14 +347,14 @@ fn test_algo_registry_suspend() {
     assert!(matches!(res, Err(RiskRefusal::AlgoNotRegistered { .. })));
 
     // Reactivate and verify
-    engine.reactivate_algo("suspended-algo");
+    let _ = engine.reactivate_algo_by(&support::op(), "suspended-algo", Utc::now());
     assert!(engine.check_order(&req, now).is_ok());
 }
 
 #[test]
 fn test_validate_price_band() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let _now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
 
@@ -399,7 +406,7 @@ fn test_scrip_otr_breach() {
         halt_cooldown_ms: 0,
     };
     let mut engine = RiskEngine::new(limits, otr_config);
-    engine.register_algo("spammer");
+    support::register(&mut engine, "spammer");
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "WIPRO").unwrap();
 
@@ -484,7 +491,7 @@ fn test_auto_resume_after_cooldown() {
         halt_cooldown_ms: 1000, // 1 second cooldown
     };
     let mut engine = RiskEngine::new(limits, otr_config);
-    engine.register_algo("cooldown-algo");
+    support::register(&mut engine, "cooldown-algo");
     let now = Utc::now();
     let inst = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
 

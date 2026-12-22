@@ -1,5 +1,7 @@
 //! Bounded tracker capacity tests for gap 0008 item 3 (fail-closed `CapacityExceeded`).
 
+mod support;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_core::*;
@@ -76,7 +78,7 @@ fn slow_path_algo_cap_refuses_new_algo_only() {
     };
     let mut e = RiskEngine::new(limits, otr());
     for a in ["a1", "a2", "a3"] {
-        e.register_algo(a);
+        support::register(&mut e, a);
     }
     let now = now0();
     assert!(e.check_order(&order(1, "INFY", "a1"), now).is_ok());
@@ -84,7 +86,7 @@ fn slow_path_algo_cap_refuses_new_algo_only() {
     let r = e.check_order(&order(3, "INFY", "a3"), now).unwrap_err();
     assert_eq!(r.rule(), "capacity_exceeded");
     assert!(e.check_order(&order(4, "INFY", "a1"), now).is_ok());
-    assert_eq!(e.algo_trackers.len(), 2);
+    assert_eq!(e.tracked_algo_count(), 2);
 }
 
 #[test]
@@ -95,7 +97,7 @@ fn fast_path_algo_cap_refuses_new_algo_only() {
     };
     let mut e = RiskEngine::new(limits, otr());
     for a in ["a1", "a2", "a3"] {
-        e.register_algo(a);
+        support::register(&mut e, a);
     }
     let now = now0();
     assert!(fast(&mut e, "a1", "INFY", now).is_ok());
@@ -103,7 +105,7 @@ fn fast_path_algo_cap_refuses_new_algo_only() {
     let r = fast(&mut e, "a3", "INFY", now).unwrap_err();
     assert_eq!(r.rule(), "capacity_exceeded");
     assert!(fast(&mut e, "a1", "INFY", now).is_ok());
-    assert_eq!(e.algo_trackers.len(), 2);
+    assert_eq!(e.tracked_algo_count(), 2);
 }
 
 #[test]
@@ -113,7 +115,7 @@ fn slow_and_fast_scrip_cap() {
         ..Default::default()
     };
     let mut e = RiskEngine::new(limits, otr());
-    e.register_algo("a1");
+    support::register(&mut e, "a1");
     let now = now0();
     assert!(e.check_order(&order(1, "INFY", "a1"), now).is_ok());
     assert!(fast(&mut e, "a1", "TCS", now).is_ok());
@@ -123,7 +125,7 @@ fn slow_and_fast_scrip_cap() {
     assert_eq!(r.rule(), "capacity_exceeded");
     assert!(e.check_order(&order(3, "INFY", "a1"), now).is_ok());
     assert!(fast(&mut e, "a1", "TCS", now).is_ok());
-    assert_eq!(e.scrip_trackers.len(), 2);
+    assert_eq!(e.tracked_scrip_count(), 2);
 }
 
 #[test]
@@ -133,7 +135,7 @@ fn event_cap_slow_path_refuses_sixth_placement() {
         ..Default::default()
     };
     let mut e = RiskEngine::new(limits, otr());
-    e.register_algo("a1");
+    support::register(&mut e, "a1");
     let now = now0();
     for i in 0..5u128 {
         assert!(
@@ -160,7 +162,7 @@ fn event_cap_fast_path_refuses_sixth_placement_but_fills_recorded() {
         ..Default::default()
     };
     let mut e = RiskEngine::new(limits, otr());
-    e.register_algo("a1");
+    support::register(&mut e, "a1");
     let now = now0();
     for i in 0..5 {
         assert!(fast(&mut e, "a1", "INFY", now + Duration::milliseconds(i)).is_ok());

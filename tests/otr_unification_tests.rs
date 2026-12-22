@@ -1,6 +1,8 @@
 //! Gap 0009 item 5 — one OTR definition: the SEBI one-minute window. Cumulative
 //! counters are day-scoped statistics and never decide breach or warning.
 
+mod support;
+
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId, OrderSide, Quantity};
@@ -35,7 +37,7 @@ fn breach_decision_identical_for_tracker_and_engine() {
     let i = inst("AAA");
     let cfg = cfg();
     let mut e = RiskEngine::new(RiskLimits::default(), cfg.clone());
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
     let mut tracker = OtrTracker::new();
     let mut refused = false;
     for _ in 0..6 {
@@ -51,7 +53,10 @@ fn breach_decision_identical_for_tracker_and_engine() {
     }
     assert!(refused, "breach must occur within the loop");
     // The engine's own tracker agrees with the mirror before the refused op.
-    assert_eq!(e.algo_trackers[ALGO].day_order_operations(), 3);
+    assert_eq!(
+        e.snapshot(t0()).algo_trackers[ALGO].day_order_operations(),
+        3
+    );
 }
 
 #[test]
@@ -76,7 +81,7 @@ fn cumulative_stats_do_not_affect_breach_after_window_slides() {
 fn engine_otr_accessors_are_windowed() {
     let i = inst("AAA");
     let mut e = RiskEngine::new(RiskLimits::default(), cfg());
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
     for _ in 0..3 {
         assert!(fast(&mut e, &i, t0()).is_ok());
     }
@@ -125,14 +130,19 @@ fn modify_and_cancel_counters_are_separate() {
 fn roll_session_clears_day_stats() {
     let i = inst("AAA");
     let mut e = RiskEngine::new(RiskLimits::default(), cfg());
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
     for _ in 0..3 {
         assert!(fast(&mut e, &i, t0()).is_ok());
     }
     e.record_cancellation_for_scrip(ALGO, &i, t0());
-    assert!(e.algo_trackers[ALGO].day_order_operations() > 0);
+    assert!(e.snapshot(t0()).algo_trackers[ALGO].day_order_operations() > 0);
     assert!(e.roll_session(NaiveDate::from_ymd_opt(2026, 1, 6).unwrap()));
-    for t in e.algo_trackers.values().chain(e.scrip_trackers.values()) {
+    let rolled = e.snapshot(t0());
+    for t in rolled
+        .algo_trackers
+        .values()
+        .chain(rolled.scrip_trackers.iter().map(|(_, t)| t))
+    {
         assert_eq!(t, &OtrTracker::new());
         assert_eq!(t.day_order_operations(), 0);
         assert_eq!(t.day_otr(), Decimal::ZERO);

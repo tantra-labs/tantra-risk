@@ -1,6 +1,8 @@
 //! Gap 0006 — missing reference data fails closed (scoped), with an explicit
 //! `Permissive` opt-out restoring the legacy skip-when-missing behaviour.
 
+mod support;
+
 use chrono::{DateTime, Duration, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -25,7 +27,7 @@ fn band(reference: &str) -> PriceBand {
 
 fn engine(limits: RiskLimits) -> RiskEngine {
     let mut e = RiskEngine::new(limits, OtrConfig::default());
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
     e
 }
 
@@ -275,7 +277,7 @@ fn unconfigured_refuses_everything() {
         ALGO,
     );
     let mut e = RiskEngine::unconfigured();
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
     assert!(matches!(
         e.check_order(&req, Utc::now()),
         Err(RiskRefusal::GlobalHalted { .. })

@@ -1,5 +1,7 @@
 //! Gap 0011 additive: operator audit, observer, RiskGate/RiskControl split, tracker cap on records.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use std::sync::{Arc, Mutex};
 use tantra_core::*;
@@ -136,8 +138,8 @@ fn record_cancellation_at_cap_does_not_grow() {
     let mut e = RiskEngine::new(limits, OtrConfig::default());
     e.record_cancellation("A1", t0());
     e.record_cancellation("A2", t0());
-    assert_eq!(e.algo_trackers.len(), 1);
-    assert!(e.algo_trackers.contains_key("A1"));
+    assert_eq!(e.tracked_algo_count(), 1);
+    assert!(e.snapshot(t0()).algo_trackers.contains_key("A1"));
 }
 
 #[test]
@@ -225,7 +227,7 @@ fn auto_halt_on_daily_loss_is_observable() {
         ..RiskLimits::default()
     };
     let mut e = RiskEngine::new(limits, OtrConfig::default()).with_observer(rec.clone());
-    e.register_algo("A1");
+    support::register(&mut e, "A1");
     e.record_realized_loss(rust_decimal::Decimal::from(50));
     assert!(gate_check(&mut e).is_err());
     let got = rec.0.lock().unwrap();

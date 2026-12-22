@@ -36,51 +36,51 @@ use crate::state::{AlgoState, GlobalState, HaltCause, MarketCircuitHalt};
 #[derive(Debug, Clone)]
 pub struct RiskEngine {
     /// Global trading state (Active, ReduceOnly, Halted)
-    pub global_state: GlobalState,
+    pub(crate) global_state: GlobalState,
     /// Market-wide index circuit breaker status (10%, 15%, 20%)
-    pub market_circuit: Option<MarketCircuitHalt>,
+    pub(crate) market_circuit: Option<MarketCircuitHalt>,
     /// Per-algo ID operational states
-    pub algo_states: HashMap<String, AlgoState>,
+    pub(crate) algo_states: HashMap<String, AlgoState>,
     /// Per-algo OTR trackers
-    pub algo_trackers: HashMap<String, OtrTracker>,
+    pub(crate) algo_trackers: HashMap<String, OtrTracker>,
     /// Per-scrip OTR trackers
-    pub scrip_trackers: HashMap<InstrumentId, OtrTracker>,
+    pub(crate) scrip_trackers: HashMap<InstrumentId, OtrTracker>,
     /// Scrips halted by a per-scrip OTR breach (halt time). Only the scrip is
     /// refused; the algo's other instruments are unaffected. Cleared at session
     /// rollover and after `halt_cooldown_ms`.
-    pub scrip_halts: HashMap<InstrumentId, DateTime<Utc>>,
+    scrip_halts: HashMap<InstrumentId, DateTime<Utc>>,
     /// SEBI Algo ID registry for registered/active algo validation.
-    pub algo_registry: AlgoIdRegistry,
+    pub(crate) algo_registry: AlgoIdRegistry,
     /// Refusal counters by rule name
-    pub refusal_counts: HashMap<String, u64>,
+    pub(crate) refusal_counts: HashMap<String, u64>,
     /// Cumulative daily notional turnover in INR per algo
-    pub cumulative_turnover: HashMap<String, Decimal>,
+    pub(crate) cumulative_turnover: HashMap<String, Decimal>,
     /// Cumulative daily realized PnL in INR per algo
-    pub cumulative_pnl: HashMap<String, Decimal>,
+    pub(crate) cumulative_pnl: HashMap<String, Decimal>,
     /// OTR regulatory configuration
-    pub otr_config: OtrConfig,
+    otr_config: OtrConfig,
     /// Hard risk limits
-    pub limits: RiskLimits,
+    pub(crate) limits: RiskLimits,
     /// Scrip-wise price bands / circuit limits
-    pub price_bands: HashMap<InstrumentId, PriceBand>,
+    pub(crate) price_bands: HashMap<InstrumentId, PriceBand>,
     /// Timestamps of recently approved orders for rate limiting
-    pub order_history: VecDeque<DateTime<Utc>>,
+    pub(crate) order_history: VecDeque<DateTime<Utc>>,
     /// Cumulative daily realized loss (positive number representing loss in INR)
-    pub daily_loss: Decimal,
+    pub(crate) daily_loss: Decimal,
     /// Trading day (IST) the day-scoped counters belong to; `None` until first roll.
-    pub session_day: Option<NaiveDate>,
+    pub(crate) session_day: Option<NaiveDate>,
     /// Per-algo realized daily loss (positive INR); cleared on session roll.
-    pub daily_loss_by_algo: HashMap<String, Decimal>,
+    pub(crate) daily_loss_by_algo: HashMap<String, Decimal>,
     /// Cause of the current global halt, if halted.
-    pub global_halt_cause: Option<HaltCause>,
+    pub(crate) global_halt_cause: Option<HaltCause>,
     /// Cause of each current per-algo halt.
-    pub algo_halt_causes: HashMap<String, HaltCause>,
+    pub(crate) algo_halt_causes: HashMap<String, HaltCause>,
     /// True when the global state was `ReduceOnly` (an operator setting) at the
     /// moment a limit breach halted trading. Lifting that limit halt returns to
     /// `ReduceOnly` instead of `Active`, so a new day never relaxes the operator.
-    pub reduce_only_before_halt: bool,
+    pub(crate) reduce_only_before_halt: bool,
     /// Stop-protection configuration for trade-plan validation
-    pub stop_protection: StopProtectionConfig,
+    stop_protection: StopProtectionConfig,
     /// Optional audit observer (`None` by default; one branch on the hot path).
     observer: Option<std::sync::Arc<dyn crate::audit::RiskObserver>>,
 }
@@ -257,8 +257,8 @@ impl RiskEngine {
 
     /// Resume platform trading from global halt.
     ///
-    /// Unaudited (deprecated in spirit): prefer [`Self::resume_global_by`], which records who/when.
-    pub fn resume_global(&mut self) {
+    /// Internal: the public path is [`Self::resume_global_by`] (gap 0011).
+    fn resume_global(&mut self) {
         tracing::info!("Resuming global platform trading");
         self.global_state = GlobalState::Active;
         self.global_halt_cause = None;
@@ -282,7 +282,7 @@ impl RiskEngine {
     ///
     /// This is an operator setting: it clears any halt cause and the
     /// reduce-only-before-halt flag, so a later day roll never undoes it.
-    pub fn set_reduce_only(&mut self) {
+    fn set_reduce_only(&mut self) {
         self.global_state = GlobalState::ReduceOnly;
         self.global_halt_cause = None;
         self.reduce_only_before_halt = false;
@@ -385,8 +385,8 @@ impl RiskEngine {
 
     /// Resume an individual algorithm.
     ///
-    /// Unaudited (deprecated in spirit): prefer [`Self::resume_algo_by`], which records who/when.
-    pub fn resume_algo(&mut self, algo_id: &str) {
+    /// Internal: the public path is [`Self::resume_algo_by`] (gap 0011).
+    fn resume_algo(&mut self, algo_id: &str) {
         tracing::info!("Resumed algo '{}'", algo_id);
         self.algo_states
             .insert(algo_id.to_string(), AlgoState::Active);
@@ -395,11 +395,11 @@ impl RiskEngine {
 
     /// Resume only halts caused by a limit breach; operator halts are kept.
     ///
-    /// Unaudited (deprecated in spirit): prefer [`Self::resume_limit_halts_by`], which records who/when.
+    /// Internal (session roll): the public path is [`Self::resume_limit_halts_by`] (gap 0011).
     ///
     /// A global limit halt lifts to `ReduceOnly` when the operator had set that
     /// before the breach (see [`Self::reduce_only_before_halt`]), else to `Active`.
-    pub fn resume_limit_halts(&mut self) {
+    fn resume_limit_halts(&mut self) {
         if self.global_halt_cause.is_some_and(HaltCause::is_limit) {
             self.lift_global_limit_halt();
         }
@@ -413,11 +413,6 @@ impl RiskEngine {
             self.resume_algo(&id);
         }
         self.scrip_halts.clear();
-    }
-
-    /// Resume one scrip halted by a per-scrip OTR breach.
-    pub fn resume_scrip(&mut self, instrument: &InstrumentId) {
-        self.scrip_halts.remove(instrument);
     }
 
     /// Whether the scrip is halted by a per-scrip OTR breach.
@@ -445,34 +440,6 @@ impl RiskEngine {
             }
         }
         Ok(())
-    }
-
-    /// Register a new algo ID with the SEBI registry.
-    ///
-    /// Unaudited (deprecated in spirit): prefer [`Self::register_algo_by`], which records who/when.
-    pub fn register_algo(&mut self, algo_id: impl Into<String>) {
-        self.algo_registry.register(algo_id);
-    }
-
-    /// Suspend a registered algo ID.
-    ///
-    /// Unaudited (deprecated in spirit): prefer [`Self::suspend_algo_by`], which records who/when.
-    pub fn suspend_algo(&mut self, algo_id: &str, reason: impl Into<String>) {
-        self.algo_registry.suspend(algo_id, reason);
-    }
-
-    /// Reactivate a suspended algo ID.
-    ///
-    /// Unaudited (deprecated in spirit): prefer [`Self::reactivate_algo_by`], which records who/when.
-    pub fn reactivate_algo(&mut self, algo_id: &str) {
-        self.algo_registry.reactivate(algo_id);
-    }
-
-    /// Unregister an algo ID from the SEBI registry.
-    ///
-    /// Unaudited (deprecated in spirit): prefer [`Self::unregister_algo_by`], which records who/when.
-    pub fn unregister_algo(&mut self, algo_id: &str) {
-        self.algo_registry.unregister(algo_id);
     }
 
     // ---- audit: observer, read accessors, `_by` operator-attributed methods (gap 0011) ----
@@ -664,7 +631,7 @@ impl RiskEngine {
         )
     }
 
-    /// Audited [`Self::resume_scrip`].
+    /// Resume one scrip halted by a per-scrip OTR breach, with an audit record.
     pub fn resume_scrip_by(
         &mut self,
         operator: &crate::audit::OperatorId,
@@ -712,7 +679,7 @@ impl RiskEngine {
         &self.refusal_counts
     }
 
-    /// Audited [`Self::resume_global`].
+    /// Resume global trading from an operator halt, with an audit record.
     ///
     /// Refuses with [`crate::ResumeError::LimitBreachRequiresPrivilegedResume`]
     /// when the global halt was caused by a limit breach; use
@@ -757,7 +724,7 @@ impl RiskEngine {
         )
     }
 
-    /// Audited [`Self::resume_algo`].
+    /// Resume one algo from an operator halt, with an audit record.
     ///
     /// Refuses with [`crate::ResumeError::LimitBreachRequiresPrivilegedResume`]
     /// when the algo halt was caused by a limit breach; use
@@ -800,7 +767,7 @@ impl RiskEngine {
         )
     }
 
-    /// Audited [`Self::resume_limit_halts`]; one change per halt cleared. This is
+    /// Lift every limit halt (global, algo, scrip); one change per halt cleared. This is
     /// the privileged path for breach halts.
     pub fn resume_limit_halts_by(
         &mut self,
@@ -862,7 +829,7 @@ impl RiskEngine {
         )
     }
 
-    /// Audited [`Self::register_algo`].
+    /// Register an algo ID with the SEBI registry, with an audit record.
     pub fn register_algo_by(
         &mut self,
         operator: &crate::audit::OperatorId,
@@ -874,7 +841,7 @@ impl RiskEngine {
         })
     }
 
-    /// Audited [`Self::suspend_algo`].
+    /// Suspend a registered algo ID, with an audit record.
     pub fn suspend_algo_by(
         &mut self,
         operator: &crate::audit::OperatorId,
@@ -888,7 +855,7 @@ impl RiskEngine {
         })
     }
 
-    /// Audited [`Self::reactivate_algo`].
+    /// Reactivate a suspended algo ID, with an audit record.
     pub fn reactivate_algo_by(
         &mut self,
         operator: &crate::audit::OperatorId,
@@ -900,7 +867,7 @@ impl RiskEngine {
         })
     }
 
-    /// Audited [`Self::unregister_algo`].
+    /// Unregister an algo ID from the SEBI registry, with an audit record.
     pub fn unregister_algo_by(
         &mut self,
         operator: &crate::audit::OperatorId,
@@ -2145,7 +2112,7 @@ impl RiskEngine {
     ///
     /// Unlike [`evaluate_core`](Self::evaluate_core), this method does not allocate
     /// on the HashMap entry path. It requires the algo ID to be pre-registered via
-    /// [`register_algo`](Self::register_algo) and uses `HashMap::get()` instead of
+    /// [`register_algo_by`](Self::register_algo_by) and uses `HashMap::get()` instead of
     /// `HashMap::entry()` to avoid allocations.
     ///
     /// Target latency: < 15µs per order check.

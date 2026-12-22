@@ -1,6 +1,8 @@
 //! After the daily-loss limit trips, an order the caller attests only reduces a held position
 //! still passes. No other halt lets it through.
 
+mod support;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_core::*;
@@ -28,8 +30,8 @@ fn engine(per_algo: Option<i64>, global: Option<i64>) -> RiskEngine {
         ..RiskLimits::default()
     };
     let mut e = RiskEngine::new(limits, OtrConfig::default());
-    e.register_algo("a1");
-    e.register_algo("a2");
+    support::register(&mut e, "a1");
+    support::register(&mut e, "a2");
     e
 }
 
@@ -38,13 +40,14 @@ fn a_closing_order_passes_the_global_loss_halt_and_an_opening_one_does_not() {
     let mut e = engine(None, Some(100));
     e.record_pnl("a1", Decimal::from(-100), now());
     assert!(e.check_order(&req("a1"), now()).is_err());
-    assert!(e.global_state.is_halted());
-    let halted = e.global_state.clone();
+    assert!(e.global_state().is_halted());
+    let halted = e.global_state().clone();
     for _ in 0..3 {
         assert!(e.check_order_reducing(&req("a1"), now()).is_ok());
     }
     assert_eq!(
-        e.global_state, halted,
+        *e.global_state(),
+        halted,
         "a closing order must not halt again"
     );
     assert!(matches!(
@@ -58,8 +61,8 @@ fn a_closing_order_that_finds_the_breach_first_trips_the_halt_and_passes() {
     let mut e = engine(Some(50), Some(100));
     e.record_pnl("a1", Decimal::from(-100), now());
     assert!(e.check_order_reducing(&req("a1"), now()).is_ok());
-    assert_eq!(e.global_halt_cause, Some(HaltCause::DailyLoss));
-    assert_eq!(e.algo_halt_causes["a1"], HaltCause::DailyLoss);
+    assert_eq!(e.global_halt_cause(), Some(HaltCause::DailyLoss));
+    assert_eq!(e.algo_halt_cause("a1"), Some(HaltCause::DailyLoss));
     assert!(e.check_order(&req("a1"), now()).is_err());
 }
 
@@ -69,7 +72,7 @@ fn a_closing_order_passes_the_per_algo_loss_halt() {
     e.record_pnl("a1", Decimal::from(-100), now());
     assert!(e.check_order(&req("a1"), now()).is_err());
     assert!(e.check_order_reducing(&req("a1"), now()).is_ok());
-    assert!(e.algo_states["a1"].is_halted());
+    assert!(e.algo_state("a1").unwrap().is_halted());
 }
 
 #[test]
@@ -109,7 +112,7 @@ fn an_order_to_trade_halt_still_refuses_closing_orders_once_the_loss_is_over_the
         e.check_order_reducing(&req("a1"), later),
         Err(RiskRefusal::AlgoHalted { .. })
     ));
-    assert_eq!(e.algo_halt_causes["a1"], HaltCause::LimitBreach);
+    assert_eq!(e.algo_halt_cause("a1"), Some(HaltCause::LimitBreach));
 }
 
 #[test]
@@ -123,8 +126,8 @@ fn a_restore_never_turns_a_stricter_halt_into_a_loss_halt() {
     let mut e = engine(Some(50), Some(100));
     e.halt_algo_for_breach("a1", "OTR breach", now());
     e.restore_restrictive(&snap, RestoreScope::Full).unwrap();
-    assert_eq!(e.algo_halt_causes["a1"], HaltCause::LimitBreach);
-    assert_eq!(e.global_halt_cause, Some(HaltCause::DailyLoss));
+    assert_eq!(e.algo_halt_cause("a1"), Some(HaltCause::LimitBreach));
+    assert_eq!(e.global_halt_cause(), Some(HaltCause::DailyLoss));
 }
 
 #[test]
@@ -158,7 +161,7 @@ fn the_cooldown_does_not_lift_a_loss_halt() {
         ..OtrConfig::default()
     };
     let mut e = RiskEngine::new(limits, otr);
-    e.register_algo("a1");
+    support::register(&mut e, "a1");
     e.record_pnl("a1", Decimal::from(-100), now());
     assert!(e.check_order(&req("a1"), now()).is_err());
     assert!(matches!(
@@ -204,11 +207,11 @@ fn the_cooldown_never_lifts_an_operator_halt() {
         ..OtrConfig::default()
     };
     let mut e = RiskEngine::new(RiskLimits::default(), otr);
-    e.register_algo("a1");
+    support::register(&mut e, "a1");
     e.halt_algo("a1", "operator", now());
     assert!(matches!(
         e.check_order(&req("a1"), now() + Duration::seconds(60)),
         Err(RiskRefusal::AlgoHalted { .. })
     ));
-    assert!(e.algo_states["a1"].is_halted());
+    assert!(e.algo_state("a1").unwrap().is_halted());
 }

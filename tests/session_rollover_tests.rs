@@ -1,3 +1,5 @@
+mod support;
+
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -21,13 +23,14 @@ fn roll_clears_day_scoped_state() {
     e.record_realized_loss(Decimal::new(500, 0));
     e.record_pnl("a1", Decimal::new(-100, 0), ts());
     e.record_cancellation("a1", ts());
-    assert!(e.daily_loss > Decimal::ZERO);
+    assert!(e.daily_loss() > Decimal::ZERO);
     assert!(e.roll_session(day(5)));
-    assert_eq!(e.daily_loss, Decimal::ZERO);
-    assert!(e.cumulative_pnl.is_empty());
-    assert!(e.cumulative_turnover.is_empty());
-    assert!(e.order_history.is_empty());
-    assert_eq!(e.session_day, Some(day(5)));
+    assert_eq!(e.daily_loss(), Decimal::ZERO);
+    let snap = e.snapshot(ts());
+    assert!(snap.cumulative_pnl.is_empty());
+    assert!(snap.cumulative_turnover.is_empty());
+    assert!(snap.order_history.is_empty());
+    assert_eq!(e.session_day(), Some(day(5)));
 }
 
 #[test]
@@ -36,9 +39,9 @@ fn roll_is_idempotent() {
     assert!(e.roll_session(day(5)));
     e.record_realized_loss(Decimal::new(7, 0));
     assert!(!e.roll_session(day(5)));
-    assert_eq!(e.daily_loss, Decimal::new(7, 0));
+    assert_eq!(e.daily_loss(), Decimal::new(7, 0));
     assert!(e.roll_session(day(6)));
-    assert_eq!(e.daily_loss, Decimal::ZERO);
+    assert_eq!(e.daily_loss(), Decimal::ZERO);
 }
 
 #[test]
@@ -73,11 +76,12 @@ proptest! {
         }
         e.roll_session(day(5));
         let f = engine();
-        prop_assert_eq!(e.daily_loss, f.daily_loss);
-        prop_assert_eq!(&e.cumulative_turnover, &f.cumulative_turnover);
-        prop_assert_eq!(&e.cumulative_pnl, &f.cumulative_pnl);
-        prop_assert_eq!(&e.order_history, &f.order_history);
-        for t in e.algo_trackers.values().chain(e.scrip_trackers.values()) {
+        prop_assert_eq!(e.daily_loss(), f.daily_loss());
+        let (es, fs) = (e.snapshot(ts()), f.snapshot(ts()));
+        prop_assert_eq!(&es.cumulative_turnover, &fs.cumulative_turnover);
+        prop_assert_eq!(&es.cumulative_pnl, &fs.cumulative_pnl);
+        prop_assert_eq!(&es.order_history, &fs.order_history);
+        for t in es.algo_trackers.values().chain(es.scrip_trackers.iter().map(|(_, t)| t)) {
             prop_assert_eq!(t, &OtrTracker::new());
         }
     }
@@ -93,11 +97,12 @@ fn shared_roll_is_idempotent_and_clears_day_state() {
     s.with(|e| e.record_realized_loss(Decimal::new(7, 0)));
     s.with(|e| e.record_cancellation("a1", ts()));
     assert!(!s.roll_session(day(5)));
-    assert_eq!(s.read(|e| e.daily_loss), Decimal::new(7, 0));
+    assert_eq!(s.read(|e| e.daily_loss()), Decimal::new(7, 0));
     assert!(s.roll_session(day(6)));
-    assert_eq!(s.read(|e| e.daily_loss), Decimal::ZERO);
+    assert_eq!(s.read(|e| e.daily_loss()), Decimal::ZERO);
     assert!(s.read(|e| {
-        e.algo_trackers
+        e.snapshot(ts())
+            .algo_trackers
             .values()
             .all(|t| t.day_order_operations() == 0)
     }));
@@ -113,5 +118,5 @@ fn shared_roll_leaves_operator_halts() {
     let s = SharedRiskEngine::new(engine());
     s.with(|e| e.halt_global("operator kill", ts()));
     assert!(s.roll_session(day(5)));
-    assert!(s.read(|e| matches!(e.global_state, GlobalState::Halted { .. })));
+    assert!(s.read(|e| matches!(e.global_state(), GlobalState::Halted { .. })));
 }

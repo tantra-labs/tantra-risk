@@ -1,3 +1,5 @@
+mod support;
+
 use chrono::{TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -21,15 +23,17 @@ proptest! {
         full in any::<bool>(),
     ) {
         let mut src = engine();
-        match g { 1 => src.set_reduce_only(), 2 => src.halt_global("p", ts(1)), _ => {} }
+        match g { 1 => { let _ = src.set_reduce_only_by(&support::op(), ts(1)); } 2 => src.halt_global("p", ts(1)), _ => {} }
         for a in &algos { src.halt_algo(a, "r", ts(2)); }
-        src.daily_loss = Decimal::new(cents, 2);
-        for h in &hist { src.order_history.push_back(ts(*h)); }
+        support::seed(&mut src, ts(5000), |s| {
+            s.daily_loss = Decimal::new(cents, 2);
+            s.order_history.extend(hist.iter().map(|h| ts(*h)));
+        });
         let snap = src.snapshot(ts(5000));
         let scope = if full { RestoreScope::Full } else { RestoreScope::HaltsOnly };
 
         let mut once = engine();
-        once.daily_loss = Decimal::new(cur_cents, 2);
+        support::seed(&mut once, ts(5000), |s| s.daily_loss = Decimal::new(cur_cents, 2));
         let mut twice = once.clone();
         once.restore_restrictive(&snap, scope).unwrap();
         twice.restore_restrictive(&snap, scope).unwrap();

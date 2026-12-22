@@ -1,5 +1,7 @@
 //! Tests for the small-capital options suitability gate (gap 0016).
 
+mod support;
+
 use chrono::{DateTime, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -182,7 +184,7 @@ fn engine_wrapper() {
         Err(RiskRefusal::GlobalHalted { .. })
     ));
     let mut e3 = RiskEngine::default();
-    e3.set_reduce_only();
+    let _ = e3.set_reduce_only_by(&support::op(), Utc::now());
     assert!(matches!(
         e3.check_options_suitability(&uc2(), &limits),
         Err(RiskRefusal::ReduceOnlyViolation { .. })

@@ -1,6 +1,8 @@
 //! Gap 0007 — `Decision::ModifyOrder` must pass the same gate state, OTR and
 //! reference-data rules as a placement; cancels are always allowed.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -27,7 +29,7 @@ fn band(reference: &str) -> PriceBand {
 
 fn engine(limits: RiskLimits) -> RiskEngine {
     let mut e = RiskEngine::new(limits, OtrConfig::default());
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
     e
 }
 
@@ -215,7 +217,7 @@ fn noop_modify_is_invalid() {
 #[test]
 fn modify_still_refused_under_reduce_only() {
     let (mut e, i) = banded_engine(RiskLimits::default());
-    e.set_reduce_only();
+    let _ = e.set_reduce_only_by(&support::op(), Utc::now());
     let r = e.check_decision(&modify(&i, Some(5), None, ALGO), now());
     assert!(
         matches!(r, Err(RiskRefusal::ReduceOnlyViolation { .. })),
@@ -235,10 +237,16 @@ fn reducing_in_band_modify_passes_and_counts_as_modification() {
         e.check_decision(&modify(&i, Some(5), Some("99.00"), ALGO), now())
             .is_ok()
     );
-    let algo = &e.algo_trackers[ALGO];
+    let snap = e.snapshot(now());
+    let algo = &snap.algo_trackers[ALGO];
     assert_eq!(algo.orders_modified, 1);
     assert_eq!(algo.orders_cancelled, 0);
-    let scrip = &e.scrip_trackers[&i];
+    let scrip = snap
+        .scrip_trackers
+        .iter()
+        .find(|(k, _)| *k == i)
+        .map(|(_, t)| t)
+        .unwrap();
     assert_eq!(scrip.orders_modified, 1);
     assert_eq!(scrip.orders_cancelled, 0);
 }
@@ -273,8 +281,10 @@ fn cancel_order_records_scrip_cancellation() {
     let (mut e, i) = banded_engine(RiskLimits::default());
     let [cancel, _] = cancels(&i);
     assert!(e.check_decision(&cancel, now()).is_ok());
-    assert_eq!(e.scrip_trackers[&i].orders_cancelled, 1);
-    assert_eq!(e.algo_trackers[ALGO].orders_cancelled, 1);
+    let snap = e.snapshot(now());
+    let scrip = snap.scrip_trackers.iter().find(|(k, _)| *k == i).unwrap();
+    assert_eq!(scrip.1.orders_cancelled, 1);
+    assert_eq!(snap.algo_trackers[ALGO].orders_cancelled, 1);
 }
 
 proptest! {

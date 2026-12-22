@@ -1,6 +1,8 @@
 //! Gap 0014 — OTR / rate accounting happens only on approval; scrip OTR breaches
 //! halt only the scrip; `suggest_freeze_slices` rounds up for fractional quantities.
 
+mod support;
+
 use chrono::{DateTime, TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -52,7 +54,7 @@ fn repeated_freeze_refusals_do_not_halt_algo_or_inflate_otr() {
         .freeze_limits
         .insert(nifty.clone(), Quantity::from_u64(1800));
     let mut e = RiskEngine::new(limits, OtrConfig::default());
-    e.register_algo(ALGO);
+    support::register(&mut e, ALGO);
 
     for _ in 0..200 {
         let r = fast(&mut e, ALGO, &nifty, 2000, None);
@@ -63,8 +65,15 @@ fn repeated_freeze_refusals_do_not_halt_algo_or_inflate_otr() {
         Some(AlgoState::Halted { .. })
     ));
     assert!(fast(&mut e, ALGO, &nifty, 10, None).is_ok());
-    assert_eq!(e.algo_trackers[ALGO].day_order_operations(), 1);
-    assert_eq!(e.scrip_trackers[&nifty].day_order_operations(), 1);
+    let snap = e.snapshot(Utc::now());
+    assert_eq!(snap.algo_trackers[ALGO].day_order_operations(), 1);
+    let scrip = snap
+        .scrip_trackers
+        .iter()
+        .find(|(i, _)| *i == nifty)
+        .map(|(_, t)| t)
+        .unwrap();
+    assert_eq!(scrip.day_order_operations(), 1);
 }
 
 #[test]
@@ -76,8 +85,8 @@ fn scrip_otr_breach_refuses_only_that_scrip() {
         ..OtrConfig::default()
     };
     let mut e = RiskEngine::new(RiskLimits::default(), cfg);
-    e.register_algo("x");
-    e.register_algo("y");
+    support::register(&mut e, "x");
+    support::register(&mut e, "y");
     let a = inst("AAA");
     let b = inst("BBB");
 
@@ -126,9 +135,7 @@ fn refusals_route_through_uniform_refusal_counts() {
 fn suggest_freeze_slices_rounds_up_fractional() {
     let nifty = inst("NIFTY");
     let mut e = RiskEngine::default();
-    e.limits
-        .freeze_limits
-        .insert(nifty.clone(), Quantity::from_u64(1800));
+    e.set_freeze_limit(nifty.clone(), Quantity::from_u64(1800));
     assert_eq!(e.suggest_freeze_slices(&nifty, frac_qty("1800.5")), 2);
     assert_eq!(e.suggest_freeze_slices(&nifty, frac_qty("1800")), 1);
     assert_eq!(e.suggest_freeze_slices(&nifty, frac_qty("3600.1")), 3);
@@ -139,7 +146,7 @@ proptest! {
     fn slices_cover_fractional_quantity(units in 1u64..10_000_000, frac in 0u32..100, f in 1u64..5000) {
         let i = inst("NIFTY");
         let mut e = RiskEngine::default();
-        e.limits.freeze_limits.insert(i.clone(), Quantity::from_u64(f));
+        e.set_freeze_limit(i.clone(), Quantity::from_u64(f));
         let q = frac_qty(&format!("{units}.{frac:02}"));
         let n = e.suggest_freeze_slices(&i, q);
         prop_assert!(n >= 1);
@@ -164,14 +171,12 @@ proptest! {
             ..RiskLimits::default()
         };
         let mut e = RiskEngine::new(limits, OtrConfig::default());
-        e.register_algo(ALGO);
+        support::register(&mut e, ALGO);
         e.set_price_band(i.clone(), PriceBand::try_new(p("90.00"), p("110.00"), p("100.00")).unwrap());
         for _ in 0..prior {
             prop_assert!(fast(&mut e, ALGO, &i, 1, Some(p("100.00"))).is_ok());
         }
-        let algo_before = e.algo_trackers.clone();
-        let scrip_before = e.scrip_trackers.clone();
-        let hist_before = e.order_history.clone();
+        let before = e.snapshot(Utc::now());
 
         let res = match kind {
             0 => fast(&mut e, ALGO, &i, 1, Some(p("200.00"))),
@@ -184,8 +189,9 @@ proptest! {
             _ => fast(&mut e, ALGO, &i, 1, Some(p("100.00"))),
         };
         prop_assert!(res.is_err());
-        prop_assert_eq!(&e.algo_trackers, &algo_before);
-        prop_assert_eq!(&e.scrip_trackers, &scrip_before);
-        prop_assert_eq!(&e.order_history, &hist_before);
+        let after = e.snapshot(Utc::now());
+        prop_assert_eq!(&after.algo_trackers, &before.algo_trackers);
+        prop_assert_eq!(&after.scrip_trackers, &before.scrip_trackers);
+        prop_assert_eq!(&after.order_history, &before.order_history);
     }
 }

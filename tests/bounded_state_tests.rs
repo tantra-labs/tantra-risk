@@ -1,5 +1,7 @@
 //! Bounded-state tests for gap 0008: counter-based OTR windows and rate-limit history.
 
+mod support;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -55,7 +57,7 @@ fn order_history_stays_empty_without_rate_limit() {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(RiskLimits::default(), otr);
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let req = OrderRequest::with_id(
         uuid::Uuid::from_u128(1),
@@ -68,7 +70,7 @@ fn order_history_stays_empty_without_rate_limit() {
     for _ in 0..10_000 {
         assert!(engine.check_order(&req, now).is_ok());
     }
-    assert_eq!(engine.order_history.len(), 0);
+    assert_eq!(engine.order_history_len(), 0);
 }
 
 #[test]

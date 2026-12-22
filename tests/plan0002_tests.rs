@@ -6,6 +6,8 @@
 //! - 0003 (Med):  `check_order_fast` per-scrip OTR / warning / cooldown parity with `check_order`.
 //! - 0004 (Low):  OTR window config knobs (`window_1min_ms` / `window_5min_ms`) honored.
 
+mod support;
+
 use chrono::Utc;
 use rust_decimal::Decimal;
 use tantra_core::{
@@ -58,7 +60,7 @@ fn make_sizing_request(
 #[test]
 fn reduce_only_refuses_new_buy_via_check_order() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("INFY");
 
@@ -68,8 +70,8 @@ fn reduce_only_refuses_new_buy_via_check_order() {
             .is_ok()
     );
 
-    engine.set_reduce_only();
-    assert!(engine.global_state == GlobalState::ReduceOnly);
+    let _ = engine.set_reduce_only_by(&support::op(), Utc::now());
+    assert!(*engine.global_state() == GlobalState::ReduceOnly);
 
     let res = engine.check_order(&market_order(inst.clone(), OrderSide::Buy, "algo-1"), now);
     assert!(matches!(res, Err(RiskRefusal::ReduceOnlyViolation { .. })));
@@ -83,11 +85,11 @@ fn reduce_only_refuses_new_buy_via_check_order() {
 #[test]
 fn reduce_only_allows_closing_sell_via_check_order() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("INFY");
 
-    engine.set_reduce_only();
+    let _ = engine.set_reduce_only_by(&support::op(), Utc::now());
     // Sell = close a long: the documented position-free approximation.
     assert!(
         engine
@@ -99,11 +101,11 @@ fn reduce_only_allows_closing_sell_via_check_order() {
 #[test]
 fn reduce_only_enforced_on_fast_path() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("INFY");
 
-    engine.set_reduce_only();
+    let _ = engine.set_reduce_only_by(&support::op(), Utc::now());
     assert!(matches!(
         engine.check_order_fast(
             "algo-1",
@@ -133,7 +135,7 @@ fn reduce_only_enforced_on_fast_path() {
 #[test]
 fn reduce_only_enforced_on_check_decision() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
 
     let buy = Decision::PlaceOrder {
@@ -165,7 +167,7 @@ fn reduce_only_enforced_on_check_decision() {
         rationale: None,
     };
 
-    engine.set_reduce_only();
+    let _ = engine.set_reduce_only_by(&support::op(), Utc::now());
 
     // Order-opening BUY and size-changing MODIFY are refused under reduce-only.
     assert!(matches!(
@@ -192,7 +194,7 @@ fn reduce_only_refuses_position_sizing() {
     // Baseline: sizing is approved when active.
     assert!(engine.validate_sizing_request(&req, &budget).is_ok());
 
-    engine.set_reduce_only();
+    let _ = engine.set_reduce_only_by(&support::op(), Utc::now());
     let err = engine.validate_sizing_request(&req, &budget).unwrap_err();
     match err {
         RiskError::SizingRefusal(SizingRiskRefusal::ReduceOnlyViolation { .. }) => {}
@@ -203,19 +205,19 @@ fn reduce_only_refuses_position_sizing() {
 #[test]
 fn resume_global_restores_full_approval() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("INFY");
 
-    engine.set_reduce_only();
+    let _ = engine.set_reduce_only_by(&support::op(), Utc::now());
     assert!(
         engine
             .check_order(&market_order(inst.clone(), OrderSide::Buy, "algo-1"), now)
             .is_err()
     );
 
-    engine.resume_global();
-    assert!(engine.global_state == GlobalState::Active);
+    engine.resume_global_by(&support::op(), Utc::now()).unwrap();
+    assert!(*engine.global_state() == GlobalState::Active);
     assert!(
         engine
             .check_order(&market_order(inst, OrderSide::Buy, "algo-1"), now)
@@ -235,7 +237,7 @@ fn price_collar_within_collar_passes() {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("RELIANCE");
     engine.set_price_band(
@@ -268,7 +270,7 @@ fn price_collar_beyond_collar_refused() {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("RELIANCE");
     engine.set_price_band(
@@ -298,7 +300,7 @@ fn price_collar_leaves_limit_orders_untouched() {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("RELIANCE");
     engine.set_price_band(
@@ -330,18 +332,26 @@ fn price_collar_skipped_without_band_or_on_fast_path_parity() {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(limits, OtrConfig::default());
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("RELIANCE");
 
     // No band -> no reference price -> collar is not applied under Permissive.
-    engine.limits.strictness = RiskStrictness::Permissive;
+    {
+        let mut l = engine.limits().clone();
+        l.strictness = RiskStrictness::Permissive;
+        engine.set_limits(l);
+    }
     assert!(
         engine
             .check_order(&market_order(inst.clone(), OrderSide::Buy, "algo-1"), now)
             .is_ok()
     );
-    engine.limits.strictness = RiskStrictness::FailClosed;
+    {
+        let mut l = engine.limits().clone();
+        l.strictness = RiskStrictness::FailClosed;
+        engine.set_limits(l);
+    }
 
     // With a band beyond the collar, the fast path enforces the same collar.
     engine.set_price_band(
@@ -387,10 +397,10 @@ fn fast_path_enforces_per_scrip_otr_like_full_path() {
     // aggregate crosses it — only the per-scrip check can catch it.
     let mut full = RiskEngine::new(RiskLimits::default(), tight_otr_config());
     let mut fast = RiskEngine::new(RiskLimits::default(), tight_otr_config());
-    full.register_algo("algo-a");
-    full.register_algo("algo-b");
-    fast.register_algo("algo-a");
-    fast.register_algo("algo-b");
+    support::register(&mut full, "algo-a");
+    support::register(&mut full, "algo-b");
+    support::register(&mut fast, "algo-a");
+    support::register(&mut fast, "algo-b");
     let now = Utc::now();
     let inst = nse("WIPRO");
 
@@ -445,8 +455,8 @@ fn fast_path_auto_resumes_halted_algo_after_cooldown_like_full_path() {
         },
     );
     let mut fast = full.clone();
-    full.register_algo("algo-c");
-    fast.register_algo("algo-c");
+    support::register(&mut full, "algo-c");
+    support::register(&mut fast, "algo-c");
     let now = Utc::now();
     let inst = nse("TCS");
 
@@ -487,10 +497,7 @@ fn fast_path_auto_resumes_halted_algo_after_cooldown_like_full_path() {
         )
         .is_ok()
     );
-    assert!(matches!(
-        fast.algo_states.get("algo-c"),
-        Some(AlgoState::Active)
-    ));
+    assert!(matches!(fast.algo_state("algo-c"), Some(AlgoState::Active)));
 }
 
 // ============================================================================
@@ -510,7 +517,7 @@ fn custom_window_1min_is_enforced() {
         halt_cooldown_ms: 0,
     };
     let mut engine = RiskEngine::new(RiskLimits::default(), otr_config);
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let t0 = Utc::now();
     let inst = nse("HDFC");
 
@@ -533,7 +540,7 @@ fn custom_window_1min_is_enforced() {
             ..Default::default()
         },
     );
-    fixed.register_algo("algo-1");
+    support::register(&mut fixed, "algo-1");
     let req = market_order(nse("HDFC"), OrderSide::Buy, "algo-1");
     assert!(fixed.check_order(&req, t0).is_ok());
     assert!(fixed.check_order(&req, t0).is_ok());
@@ -594,10 +601,10 @@ fn window_otr_1min_honors_configured_window() {
 #[test]
 fn reduce_only_admits_attested_reducing_buy() {
     let mut engine = RiskEngine::default();
-    engine.register_algo("algo-1");
+    support::register(&mut engine, "algo-1");
     let now = Utc::now();
     let inst = nse("INFY");
-    engine.set_reduce_only();
+    let _ = engine.set_reduce_only_by(&support::op(), Utc::now());
 
     let cover = market_order(inst.clone(), OrderSide::Buy, "algo-1");
     assert!(matches!(
@@ -620,8 +627,8 @@ fn reduce_only_admits_attested_reducing_buy() {
 fn attested_reducing_order_matches_check_order_when_active() {
     let mut a = RiskEngine::default();
     let mut b = RiskEngine::default();
-    a.register_algo("algo-1");
-    b.register_algo("algo-1");
+    support::register(&mut a, "algo-1");
+    support::register(&mut b, "algo-1");
     let now = Utc::now();
     let order = market_order(nse("INFY"), OrderSide::Buy, "algo-1");
     assert_eq!(
