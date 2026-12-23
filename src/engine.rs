@@ -53,6 +53,10 @@ pub struct RiskEngine {
     pub(crate) algo_registry: AlgoIdRegistry,
     /// Refusal counters by rule name
     pub(crate) refusal_counts: HashMap<String, u64>,
+    /// Set only inside `check_order_deferring_exit`: liftable refusals are parked, not recorded.
+    defer_exit: bool,
+    /// The liftable refusal parked by the current deferring check.
+    deferred: Option<DeferredRefusal>,
     /// Cumulative daily notional turnover in INR per algo
     pub(crate) cumulative_turnover: HashMap<String, Decimal>,
     /// Cumulative daily realized PnL in INR per algo
@@ -100,6 +104,34 @@ enum GateOp {
     Modify,
 }
 
+/// Outcome of [`RiskEngine::check_order_deferring_exit`] when the order is refused.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GateRefusal {
+    /// Final refusal; already recorded (counters, metrics, observer).
+    Final(RiskRefusal),
+    /// Refused only by the daily-loss limit or the halt it caused; NOT recorded yet.
+    /// The caller must either pass the order through `check_order_reducing` (when it
+    /// proves the order only closes held quantity) or call `record_deferred_refusal`.
+    LiftableByExit(DeferredRefusal),
+}
+
+/// A refusal not yet recorded; consumed by [`RiskEngine::record_deferred_refusal`].
+#[must_use]
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeferredRefusal {
+    refusal: RiskRefusal,
+    algo_id: Option<String>,
+    instrument: Option<String>,
+    now: Option<DateTime<Utc>>,
+}
+
+impl DeferredRefusal {
+    /// The refusal `check_order` would have returned.
+    pub fn refusal(&self) -> &RiskRefusal {
+        &self.refusal
+    }
+}
+
 /// Caller-known context for a refusal (no clock read; `now` as supplied).
 #[derive(Debug, Clone, Copy)]
 struct RefCtx<'a> {
@@ -133,6 +165,8 @@ impl Default for RiskEngine {
             scrip_halts: HashMap::new(),
             algo_registry: AlgoIdRegistry::new(),
             refusal_counts: HashMap::new(),
+            defer_exit: false,
+            deferred: None,
             cumulative_turnover: HashMap::new(),
             cumulative_pnl: HashMap::new(),
             otr_config: OtrConfig::default(),
@@ -163,6 +197,8 @@ impl RiskEngine {
             scrip_halts: HashMap::new(),
             algo_registry: AlgoIdRegistry::new(),
             refusal_counts: HashMap::new(),
+            defer_exit: false,
+            deferred: None,
             cumulative_turnover: HashMap::new(),
             cumulative_pnl: HashMap::new(),
             otr_config,
@@ -1265,6 +1301,26 @@ impl RiskEngine {
         refusal
     }
 
+    /// Whether a halt with this cause is lifted for an attested closing order.
+    fn lifts_for_exit(cause: Option<HaltCause>) -> bool {
+        cause == Some(HaltCause::DailyLoss)
+    }
+
+    /// [`Self::refuse`] for a refusal a closing order lifts: while a deferring check
+    /// runs, the refusal is parked unrecorded instead.
+    fn refuse_liftable(&mut self, refusal: RiskRefusal, ctx: RefCtx<'_>) -> RiskRefusal {
+        if !self.defer_exit {
+            return self.refuse(refusal, ctx);
+        }
+        self.deferred = Some(DeferredRefusal {
+            refusal: refusal.clone(),
+            algo_id: ctx.algo_id.map(str::to_string),
+            instrument: ctx.instrument.map(ToString::to_string),
+            now: ctx.now,
+        });
+        refusal
+    }
+
     /// Enforced (one-minute window) OTR for an algo ID at `now`.
     pub fn otr_for_algo(&self, algo_id: &str, now: DateTime<Utc>) -> Option<Decimal> {
         self.algo_trackers
@@ -1430,6 +1486,8 @@ impl RiskEngine {
         order: &OrderRequest,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        // Never defer here, even if a panicking deferring check left the flag set.
+        self.defer_exit = false;
         self.check_order_attested(order, now, false)
     }
 
@@ -1448,7 +1506,51 @@ impl RiskEngine {
         order: &OrderRequest,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        self.defer_exit = false;
         self.check_order_attested(order, now, true)
+    }
+
+    /// [`Self::check_order`] that does not record a refusal a closing order could lift
+    /// (the daily-loss limit and the halt it caused, global or per algo).
+    ///
+    /// Such a refusal comes back as [`GateRefusal::LiftableByExit`] with nothing counted,
+    /// observed or measured; the caller then either passes the order through
+    /// [`Self::check_order_reducing`] or calls [`Self::record_deferred_refusal`]. Every
+    /// other refusal is final and recorded as `check_order` records it. Checks, OTR and
+    /// rate accounting are identical to `check_order`.
+    pub fn check_order_deferring_exit(
+        &mut self,
+        order: &OrderRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), GateRefusal> {
+        // A stale parked refusal (from a check that panicked) must not leak into this one.
+        self.deferred = None;
+        self.defer_exit = true;
+        let result = self.check_order_attested(order, now, false);
+        self.defer_exit = false;
+        match (result, self.deferred.take()) {
+            (Ok(()), _) => Ok(()),
+            (Err(_), Some(d)) => Err(GateRefusal::LiftableByExit(d)),
+            (Err(r), None) => Err(GateRefusal::Final(r)),
+        }
+    }
+
+    /// Records a deferred refusal exactly as `check_order` would have, and returns it.
+    pub fn record_deferred_refusal(&mut self, d: DeferredRefusal) -> RiskRefusal {
+        self.record_refusal(&d.refusal);
+        if let Some(o) = &self.observer {
+            o.on_refusal(&crate::audit::RefusalRecord {
+                algo_id: d.algo_id.clone(),
+                instrument: d.instrument.clone(),
+                rule: d.refusal.rule(),
+                now: d.now,
+            });
+        }
+        let algo = d.algo_id.as_deref().unwrap_or("");
+        let metrics = crate::metrics::global_metrics();
+        metrics.record_order_evaluated(&self.algo_registry, algo, false);
+        metrics.record_breach(&self.algo_registry, algo, d.refusal.rule());
+        d.refusal
     }
 
     fn check_order_attested(
@@ -1599,6 +1701,8 @@ impl RiskEngine {
             Ok(()) => {
                 metrics.record_order_evaluated(&self.algo_registry, algo_id, true);
             }
+            // A parked liftable refusal is recorded later, if at all.
+            Err(_) if self.deferred.is_some() => {}
             Err(refusal) => {
                 metrics.record_order_evaluated(&self.algo_registry, algo_id, false);
                 metrics.record_breach(&self.algo_registry, algo_id, refusal.rule());
@@ -1899,12 +2003,18 @@ impl RiskEngine {
 
         // 1. Global Kill-Switch Check. The daily-loss limit is the only automatic global
         // halt; an attested closing order passes it, but never an operator halt.
-        let closing_allowed = reducing && self.global_halt_cause == Some(HaltCause::DailyLoss);
+        let liftable = Self::lifts_for_exit(self.global_halt_cause);
+        let closing_allowed = reducing && liftable;
         if let (false, GlobalState::Halted { reason, .. }) = (closing_allowed, &self.global_state) {
             let r = RiskRefusal::GlobalHalted {
                 reason: reason.clone(),
             };
-            return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
+            let ctx = RefCtx::new(Some(algo_id), None, Some(now));
+            return Err(if liftable {
+                self.refuse_liftable(r, ctx)
+            } else {
+                self.refuse(r, ctx)
+            });
         }
 
         // 1.25 Reduce-Only Mode Check
@@ -1959,7 +2069,8 @@ impl RiskEngine {
         // 2. Per-Algo ID Halt Check (with auto-resume after cooling-off). An attested
         // closing order passes the algo's own daily-loss halt, no other halt.
         let halt_cause = self.algo_halt_causes.get(algo_id).copied();
-        let closing_allowed = reducing && halt_cause == Some(HaltCause::DailyLoss);
+        let liftable = Self::lifts_for_exit(halt_cause);
+        let closing_allowed = reducing && liftable;
         if let (false, Some(AlgoState::Halted { reason, halted_at })) =
             (closing_allowed, self.algo_states.get(algo_id))
         {
@@ -1982,7 +2093,12 @@ impl RiskEngine {
                     algo_id: algo_id.to_string(),
                     reason: reason.clone(),
                 };
-                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
+                let ctx = RefCtx::new(Some(algo_id), None, Some(now));
+                return Err(if liftable {
+                    self.refuse_liftable(r, ctx)
+                } else {
+                    self.refuse(r, ctx)
+                });
             }
         }
 
@@ -2186,7 +2302,7 @@ impl RiskEngine {
             current_loss: loss,
             limit,
         };
-        Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))))
+        Err(self.refuse_liftable(r, RefCtx::new(Some(algo_id), None, Some(now))))
     }
 
     /// Step 7: maximum daily loss; a breach trips the global kill-switch. An attested
@@ -2223,7 +2339,7 @@ impl RiskEngine {
             current_loss: self.daily_loss,
             limit: max_loss,
         };
-        Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))))
+        Err(self.refuse_liftable(r, RefCtx::new(Some(algo_id), None, Some(now))))
     }
 
     /// Zero-allocation pre-trade risk evaluation for the hot path.
@@ -2244,6 +2360,7 @@ impl RiskEngine {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
+        self.defer_exit = false;
         self.roll_to(now);
         let start_time = crate::metrics::EvalTimer::start();
         let result =

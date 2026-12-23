@@ -54,7 +54,7 @@ pub use concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, InstrumentClassification,
     InstrumentEntry, ProposedExposure, WeightChange, evaluate_concentration,
 };
-pub use engine::RiskEngine;
+pub use engine::{DeferredRefusal, GateRefusal, RiskEngine};
 pub use error::RiskError;
 pub use limits::{
     DEFAULT_MAX_OTR_EVENTS, DEFAULT_MAX_TRACKED_ALGOS, DEFAULT_MAX_TRACKED_SCRIPS, OrderRateLimit,
