@@ -18,13 +18,13 @@ as gaps. Every gap below was verified against `src/` on the filing date (2026-11
 | # | Title | Severity | Status | Plan |
 |---|-------|----------|--------|------|
 | [0012](0012-decision-exchange-and-algo-id-typing.md) | Hardcoded `Exchange::Nse`; stringly-typed algo and instrument identity | Medium | partial (item 2, registry errors, core `AlgoId::parse`/`parse_qualified` done; wire typing awaits consumer migration) | [0003](../plans/0003-design-review-2026-11.md) |
-| [0018](0018-operator-audit-leftovers.md) | Leftovers of 0011: scrip halts not in snapshots, clock-less refusal records, unaudited config setters | Low | open | root 0027 step 6 |
 | [0015](0015-latency-sla-ci-gate.md) | Latency SLA and allocation claim not verified in CI | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
 
 ## Closed Gaps
 
 | # | Title | Severity | Status | Closed In |
 |---|-------|----------|--------|-----------|
+| 0018 | Leftovers of 0011: scrip halts not in snapshots, clock-less refusal records, unaudited config setters | Low | closed | Closed 2026-12-23 (`2bd195e`): snapshot v2 keeps scrip halts (same-day restore only), the five gate methods take `now`, `set_limits_by`/`set_freeze_limit_by`/`set_otr_config_by`, audited `roll_session` and market-circuit trip and clear; tantra-exec `d00c1bb`. Dropped: a `trybuild` compile-fail test (the `RiskGate` trait has no resume method). |
 | 0011 | `pub` mutable engine state; unaudited resume | Medium | closed | Closed 2026-12-22 (`990dee0` accessors and audited `set_reduce_only_by`/`resume_scrip_by`; `13804f3` private fields, unaudited resume and registry methods removed). Users moved first: tantra-runtime `32a9ce7` (PUT /trading-state answers 409 under a limit halt unless `override_limit_halt`), tantra-ffi `39f94b5`, tantra-exec `c75b6bd`, tantra-agent `fb17ae5`. Leftovers: gap 0018. |
 | 0009 | No trading-day rollover; sticky global daily-loss halt | High | closed | Closed 2026-12-21 (`eddfc31`): the gate rolls itself (`roll_to`), halts and snapshots carry their cause, `restore_daily_loss`, closing orders pass a daily-loss halt. Reporting losses to the gate is `tantra-runtime` gap 0059. |
 | 0013 | Unbounded Prometheus label cardinality from `algo_id` / scrip | Medium | closed | Closed 2026-12-07: `metrics::algo_label` maps unregistered ids to `"unregistered"` (registry lookup, no allocation); scrip label capped at 64 distinct values then `"other"`; metric recorders take `&AlgoIdRegistry`. Tests `tests/metrics_cardinality_tests.rs`. Item 4 (observer contract) pending plan R1 observer port. Note: the scrip cap takes a brief `std::sync::Mutex` on the `check_order` gauge path only (not `check_order_fast`). |

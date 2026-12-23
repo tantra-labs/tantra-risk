@@ -1,6 +1,6 @@
 # HANDOFF — tantra-risk
 
-**Status**: engine state is private and every resume or registry change names an operator (`13804f3`, gap `0011` closed). Open: `0012` (waits for typed decisions), `0015` (latency, needs an isolated host), `0018` (leftovers of 0011).
+**Status**: engine state is private and every resume or registry change names an operator (`13804f3`, gap `0011` closed). Open: `0012` (waits for typed decisions), `0015` (latency, needs an isolated host). Gap `0018` closed 2026-12-23 (`2bd195e`).
 **Date**: 2026-12-22 · Repo: `tantra-risk` · Branch: `main`
 
 ## Private engine state, audited resume (2026-12-22)
@@ -43,7 +43,6 @@
 
 ## Immediate Next Step
 
-- 0018: leftovers of 0011 (scrip halts in snapshots, clock-less refusal records, audited config setters); root plan 0027 step 6.
 - 0015: confirm/optimize `p99.99 < 15 µs` on an isolated (`isolcpus`) host and push CI. 0012: `tantra-core` `0018` (`Decision::PlaceOrder` typed `InstrumentId`/`AlgoId`).
 
 ## Operating Invariants
