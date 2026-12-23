@@ -379,7 +379,12 @@ fn test_check_position_concentration_boundaries() {
     // No limit configured -> Ok
     assert!(
         engine
-            .check_position_concentration(&inst, Decimal::from(500_000), Decimal::from(1_000_000))
+            .check_position_concentration(
+                &inst,
+                Decimal::from(500_000),
+                Decimal::from(1_000_000),
+                chrono::Utc::now()
+            )
             .is_ok()
     );
 
@@ -398,7 +403,12 @@ fn test_check_position_concentration_boundaries() {
     }
     assert!(
         engine
-            .check_position_concentration(&inst, Decimal::from(100_000), Decimal::ZERO)
+            .check_position_concentration(
+                &inst,
+                Decimal::from(100_000),
+                Decimal::ZERO,
+                chrono::Utc::now()
+            )
             .is_ok()
     );
     // ...but fails closed by default (gap 0006).
@@ -408,21 +418,36 @@ fn test_check_position_concentration_boundaries() {
         engine.set_limits(l);
     }
     assert!(matches!(
-        engine.check_position_concentration(&inst, Decimal::from(100_000), Decimal::ZERO),
+        engine.check_position_concentration(
+            &inst,
+            Decimal::from(100_000),
+            Decimal::ZERO,
+            chrono::Utc::now()
+        ),
         Err(RiskRefusal::MissingReferenceData { .. })
     ));
 
     // Exactly 20% -> Ok (200,000 / 1,000,000 * 100 = 20)
     assert!(
         engine
-            .check_position_concentration(&inst, Decimal::from(200_000), Decimal::from(1_000_000))
+            .check_position_concentration(
+                &inst,
+                Decimal::from(200_000),
+                Decimal::from(1_000_000),
+                chrono::Utc::now()
+            )
             .is_ok()
     );
 
     // 19.9% -> Ok
     assert!(
         engine
-            .check_position_concentration(&inst, Decimal::from(199_000), Decimal::from(1_000_000))
+            .check_position_concentration(
+                &inst,
+                Decimal::from(199_000),
+                Decimal::from(1_000_000),
+                chrono::Utc::now()
+            )
             .is_ok()
     );
 
@@ -431,6 +456,7 @@ fn test_check_position_concentration_boundaries() {
         &inst,
         Decimal::from(201_000),
         Decimal::from(1_000_000),
+        chrono::Utc::now(),
     );
     assert!(matches!(
         res,
@@ -445,7 +471,11 @@ fn test_check_mis_leverage_boundaries() {
     // No limit configured -> Ok
     assert!(
         engine
-            .check_mis_leverage(Decimal::from(5_000_000), Decimal::from(1_000_000))
+            .check_mis_leverage(
+                Decimal::from(5_000_000),
+                Decimal::from(1_000_000),
+                chrono::Utc::now()
+            )
             .is_ok()
     );
 
@@ -464,7 +494,7 @@ fn test_check_mis_leverage_boundaries() {
     }
     assert!(
         engine
-            .check_mis_leverage(Decimal::from(1_000_000), Decimal::ZERO)
+            .check_mis_leverage(Decimal::from(1_000_000), Decimal::ZERO, chrono::Utc::now())
             .is_ok()
     );
     // ...but fails closed by default (gap 0006).
@@ -474,26 +504,38 @@ fn test_check_mis_leverage_boundaries() {
         engine.set_limits(l);
     }
     assert!(matches!(
-        engine.check_mis_leverage(Decimal::from(1_000_000), Decimal::ZERO),
+        engine.check_mis_leverage(Decimal::from(1_000_000), Decimal::ZERO, chrono::Utc::now()),
         Err(RiskRefusal::MissingReferenceData { .. })
     ));
 
     // Exactly 5.0x -> Ok (5,000,000 / 1,000,000 = 5.0)
     assert!(
         engine
-            .check_mis_leverage(Decimal::from(5_000_000), Decimal::from(1_000_000))
+            .check_mis_leverage(
+                Decimal::from(5_000_000),
+                Decimal::from(1_000_000),
+                chrono::Utc::now()
+            )
             .is_ok()
     );
 
     // 4.9x -> Ok
     assert!(
         engine
-            .check_mis_leverage(Decimal::from(4_900_000), Decimal::from(1_000_000))
+            .check_mis_leverage(
+                Decimal::from(4_900_000),
+                Decimal::from(1_000_000),
+                chrono::Utc::now()
+            )
             .is_ok()
     );
 
     // 5.1x -> Err
-    let res = engine.check_mis_leverage(Decimal::from(5_100_000), Decimal::from(1_000_000));
+    let res = engine.check_mis_leverage(
+        Decimal::from(5_100_000),
+        Decimal::from(1_000_000),
+        chrono::Utc::now(),
+    );
     assert!(matches!(res, Err(RiskRefusal::MisLeverageExceeded { .. })));
 }
 

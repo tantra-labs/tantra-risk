@@ -229,7 +229,11 @@ fn engine_records_and_halts() {
     let inp = input(&[(&infy, 22_000)], vec![prop(&infy, 5_000)], vec![]);
     let mut engine = RiskEngine::default();
     let before = engine.total_refusals();
-    assert!(engine.check_portfolio_concentration(&inp, &limits).is_err());
+    assert!(
+        engine
+            .check_portfolio_concentration(&inp, &limits, chrono::Utc::now())
+            .is_err()
+    );
     assert_eq!(engine.total_refusals(), before + 1);
     let ts = "2026-11-28T00:00:00Z"
         .parse::<chrono::DateTime<chrono::Utc>>()
@@ -237,7 +241,7 @@ fn engine_records_and_halts() {
     engine.halt_global("x", ts);
     assert!(matches!(
         engine
-            .check_portfolio_concentration(&inp, &limits)
+            .check_portfolio_concentration(&inp, &limits, chrono::Utc::now())
             .unwrap_err(),
         RiskRefusal::GlobalHalted { .. }
     ));

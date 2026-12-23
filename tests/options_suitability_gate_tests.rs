@@ -164,7 +164,11 @@ fn malformed_input_and_limits_are_errors() {
 fn engine_wrapper() {
     let limits = OptionsSuitabilityLimits::default();
     let mut engine = RiskEngine::default();
-    assert!(engine.check_options_suitability(&uc2(), &limits).is_ok());
+    assert!(
+        engine
+            .check_options_suitability(&uc2(), &limits, chrono::Utc::now())
+            .is_ok()
+    );
     assert_eq!(engine.total_refusals(), 0);
 
     let mut bad = uc2();
@@ -173,20 +177,22 @@ fn engine_wrapper() {
     bad.premium_notional = inr(500);
     bad.round_trip_fees = inr(60);
     bad.max_loss = Some(inr(560));
-    let r = engine.check_options_suitability(&bad, &limits).unwrap_err();
+    let r = engine
+        .check_options_suitability(&bad, &limits, chrono::Utc::now())
+        .unwrap_err();
     assert!(matches!(r, RiskRefusal::OptionsSuitabilityRefused { .. }));
     assert_eq!(engine.total_refusals(), 1);
 
     let mut e2 = RiskEngine::default();
     e2.halt_global("x", ts());
     assert!(matches!(
-        e2.check_options_suitability(&uc2(), &limits),
+        e2.check_options_suitability(&uc2(), &limits, chrono::Utc::now()),
         Err(RiskRefusal::GlobalHalted { .. })
     ));
     let mut e3 = RiskEngine::default();
     let _ = e3.set_reduce_only_by(&support::op(), Utc::now());
     assert!(matches!(
-        e3.check_options_suitability(&uc2(), &limits),
+        e3.check_options_suitability(&uc2(), &limits, chrono::Utc::now()),
         Err(RiskRefusal::ReduceOnlyViolation { .. })
     ));
 }

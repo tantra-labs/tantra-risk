@@ -300,6 +300,7 @@ fn engine_check_stop_update_refuses_widening() {
         OrderSide::Buy,
         Price::try_new(Decimal::from(100)).unwrap(),
         Price::try_new(Decimal::from(90)).unwrap(),
+        chrono::Utc::now(),
     );
     assert!(matches!(res, Err(RiskRefusal::StopWideningDenied { .. })));
 
@@ -309,6 +310,7 @@ fn engine_check_stop_update_refuses_widening() {
                 OrderSide::Buy,
                 Price::try_new(Decimal::from(100)).unwrap(),
                 Price::try_new(Decimal::from(110)).unwrap(),
+                chrono::Utc::now(),
             )
             .is_ok()
     );

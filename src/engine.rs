@@ -48,7 +48,7 @@ pub struct RiskEngine {
     /// Scrips halted by a per-scrip OTR breach (halt time). Only the scrip is
     /// refused; the algo's other instruments are unaffected. Cleared at session
     /// rollover and after `halt_cooldown_ms`.
-    scrip_halts: HashMap<InstrumentId, DateTime<Utc>>,
+    pub(crate) scrip_halts: HashMap<InstrumentId, DateTime<Utc>>,
     /// SEBI Algo ID registry for registered/active algo validation.
     pub(crate) algo_registry: AlgoIdRegistry,
     /// Refusal counters by rule name
@@ -302,6 +302,18 @@ impl RiskEngine {
             sym,
             stage_pct
         );
+        let from = self.market_circuit.as_ref().map_or_else(
+            || "clear".to_string(),
+            |c| format!("halted ({} {}%)", c.index_symbol, c.stage_pct),
+        );
+        self.emit(&crate::audit::StateChange {
+            at: halted_at,
+            operator: Some(crate::audit::OperatorId::system("system:market_circuit")),
+            scope: crate::audit::StateScope::Global,
+            from,
+            to: format!("halted ({sym} {stage_pct}%)"),
+            reason: "trigger_market_circuit".to_string(),
+        });
         self.market_circuit = Some(MarketCircuitHalt {
             index_symbol: sym,
             stage_pct,
@@ -310,10 +322,24 @@ impl RiskEngine {
         });
     }
 
-    /// Clear market-wide index circuit breaker.
-    pub fn clear_market_circuit(&mut self) {
+    /// Clear market-wide index circuit breaker at `now`.
+    ///
+    /// When a circuit was set and an observer is installed, reports a
+    /// `system:market_circuit_clear` change; clearing an unset circuit emits nothing.
+    pub fn clear_market_circuit(&mut self, now: DateTime<Utc>) {
         tracing::info!("Clearing market-wide index circuit breaker");
-        self.market_circuit = None;
+        if let Some(c) = self.market_circuit.take() {
+            self.emit(&crate::audit::StateChange {
+                at: now,
+                operator: Some(crate::audit::OperatorId::system(
+                    "system:market_circuit_clear",
+                )),
+                scope: crate::audit::StateScope::Global,
+                from: format!("halted ({} {}%)", c.index_symbol, c.stage_pct),
+                to: "clear".to_string(),
+                reason: "clear_market_circuit".to_string(),
+            });
+        }
     }
 
     /// Halt an individual algorithm by ID (SEBI circular compliance).
@@ -590,20 +616,105 @@ impl RiskEngine {
         self.scrip_trackers.len()
     }
 
-    /// Replace the hard limits. Limits are configuration, not halt state, so
-    /// this is not audited.
+    /// Replace the hard limits. Boot-time configuration, not audited; runtime
+    /// changes go through [`Self::set_limits_by`].
     pub fn set_limits(&mut self, limits: RiskLimits) {
         self.limits = limits;
     }
 
-    /// Set one instrument's freeze limit. Configuration, not halt state; not audited.
+    /// Set one instrument's freeze limit. Boot-time configuration, not audited;
+    /// runtime changes go through [`Self::set_freeze_limit_by`].
     pub fn set_freeze_limit(&mut self, instrument: InstrumentId, quantity: Quantity) {
         self.limits.freeze_limits.insert(instrument, quantity);
     }
 
-    /// Replace the OTR configuration. Configuration, not halt state; not audited.
+    /// Replace the OTR configuration. Boot-time configuration, not audited;
+    /// runtime changes go through [`Self::set_otr_config_by`].
     pub fn set_otr_config(&mut self, config: OtrConfig) {
         self.otr_config = config;
+    }
+
+    /// Audited [`Self::set_limits`]: `from`/`to` show `max_daily_loss` before and after.
+    pub fn set_limits_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        limits: RiskLimits,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let (from, to) = Self::limits_diff(&self.limits, &limits);
+        self.limits = limits;
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Config("limits".to_string()),
+            from,
+            to,
+            "set_limits",
+        )
+    }
+
+    /// Changed top-level fields of two limit sets as `field=value` lists
+    /// (`from`, `to`), sorted by field; `"unchanged"` for both when equal.
+    fn limits_diff(old: &RiskLimits, new: &RiskLimits) -> (String, String) {
+        let (Ok(serde_json::Value::Object(a)), Ok(serde_json::Value::Object(b))) =
+            (serde_json::to_value(old), serde_json::to_value(new))
+        else {
+            return (format!("{old:?}"), format!("{new:?}"));
+        };
+        let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        let null = serde_json::Value::Null;
+        let (mut from, mut to) = (Vec::new(), Vec::new());
+        for k in keys {
+            let (x, y) = (a.get(k).unwrap_or(&null), b.get(k).unwrap_or(&null));
+            if x != y {
+                from.push(format!("{k}={x}"));
+                to.push(format!("{k}={y}"));
+            }
+        }
+        if from.is_empty() {
+            return ("unchanged".to_string(), "unchanged".to_string());
+        }
+        (from.join(", "), to.join(", "))
+    }
+
+    /// Audited [`Self::set_freeze_limit`].
+    pub fn set_freeze_limit_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        instrument: InstrumentId,
+        quantity: Quantity,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let scope = crate::audit::StateScope::Config(format!("freeze_limit:{instrument}"));
+        let from = match self.limits.freeze_limits.get(&instrument) {
+            Some(q) => q.value().to_string(),
+            None => "unset".to_string(),
+        };
+        let to = quantity.value().to_string();
+        self.limits.freeze_limits.insert(instrument, quantity);
+        self.audited(now, operator, scope, from, to, "set_freeze_limit")
+    }
+
+    /// Audited [`Self::set_otr_config`]: `from`/`to` are debug summaries.
+    pub fn set_otr_config_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        config: OtrConfig,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let from = format!("{:?}", self.otr_config);
+        let to = format!("{config:?}");
+        self.otr_config = config;
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Config("otr_config".to_string()),
+            from,
+            to,
+            "set_otr_config",
+        )
     }
 
     /// Audited reduce-only. Under a limit halt the halt is kept and the
@@ -1015,11 +1126,18 @@ impl RiskEngine {
     /// Roll day-scoped state to `day` and lift limit halts. Returns false (no-op) when
     /// already on `day` or a later one. Operator halts, limits, registry, bands and
     /// refusal counts are untouched. Hosts with a clock use [`Self::roll_to`].
+    /// With an observer installed, lifted halts are reported as operator
+    /// `system:day_rollover` stamped at IST midnight of `day`.
     pub fn roll_session(&mut self, day: NaiveDate) -> bool {
         if self.session_day.is_some_and(|current| day <= current) {
             return false;
         }
-        self.roll_to_day(day, None);
+        let ist = FixedOffset::east_opt(5 * 3600 + 1800).expect("valid IST offset");
+        let midnight = day
+            .and_hms_opt(0, 0, 0)
+            .and_then(|t| t.and_local_timezone(ist).single())
+            .map(|t| t.with_timezone(&Utc));
+        self.roll_to_day(day, midnight);
         true
     }
 
@@ -2181,6 +2299,7 @@ impl RiskEngine {
         instrument: &InstrumentId,
         position_value: Decimal,
         total_equity: Decimal,
+        now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         if let Some(max_pct) = self.limits.max_position_concentration_pct {
             if total_equity <= Decimal::ZERO {
@@ -2189,7 +2308,7 @@ impl RiskEngine {
                         instrument: Some(instrument.clone()),
                         field: ReferenceField::TotalEquity,
                     };
-                    return Err(self.refuse(r, RefCtx::new(None, Some(instrument), None)));
+                    return Err(self.refuse(r, RefCtx::new(None, Some(instrument), Some(now))));
                 }
             } else {
                 let concentration = (position_value / total_equity) * Decimal::from(100);
@@ -2200,7 +2319,7 @@ impl RiskEngine {
                         total_equity,
                         max_pct,
                     };
-                    return Err(self.refuse(r, RefCtx::new(None, Some(instrument), None)));
+                    return Err(self.refuse(r, RefCtx::new(None, Some(instrument), Some(now))));
                 }
             }
         }
@@ -2233,6 +2352,7 @@ impl RiskEngine {
         &mut self,
         gross_exposure: Decimal,
         total_equity: Decimal,
+        now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         if let Some(max_leverage) = self.limits.max_mis_leverage {
             if total_equity <= Decimal::ZERO {
@@ -2241,7 +2361,7 @@ impl RiskEngine {
                         instrument: None,
                         field: ReferenceField::TotalEquity,
                     };
-                    return Err(self.refuse(r, RefCtx::new(None, None, None)));
+                    return Err(self.refuse(r, RefCtx::new(None, None, Some(now))));
                 }
             } else {
                 let leverage = gross_exposure / total_equity;
@@ -2251,7 +2371,7 @@ impl RiskEngine {
                         total_equity,
                         max_leverage,
                     };
-                    return Err(self.refuse(r, RefCtx::new(None, None, None)));
+                    return Err(self.refuse(r, RefCtx::new(None, None, Some(now))));
                 }
             }
         }
@@ -2327,9 +2447,10 @@ impl RiskEngine {
         side: OrderSide,
         current_stop: Price,
         new_stop: Price,
+        now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         let result = validate_stop_update(side, current_stop, new_stop);
-        result.map_err(|r| self.refuse(r, RefCtx::new(None, None, None)))
+        result.map_err(|r| self.refuse(r, RefCtx::new(None, None, Some(now))))
     }
 
     /// Non-bypassable options suitability check shared by agent research tools
@@ -2343,6 +2464,7 @@ impl RiskEngine {
         &mut self,
         input: &OptionsSuitabilityInput,
         limits: &OptionsSuitabilityLimits,
+        now: DateTime<Utc>,
     ) -> Result<OptionsCapitalCheck, RiskRefusal> {
         let outcome = if let GlobalState::Halted { reason, .. } = &self.global_state {
             Err(RiskRefusal::GlobalHalted {
@@ -2368,7 +2490,7 @@ impl RiskEngine {
                 },
             }
         };
-        outcome.map_err(|r| self.refuse(r, RefCtx::new(None, None, None)))
+        outcome.map_err(|r| self.refuse(r, RefCtx::new(None, None, Some(now))))
     }
 
     /// Portfolio accumulation gate shared by research proposals and pre-trade staging (gap 0017).
@@ -2379,6 +2501,7 @@ impl RiskEngine {
         &mut self,
         input: &ConcentrationInput,
         limits: &ConcentrationLimits,
+        now: DateTime<Utc>,
     ) -> Result<ConcentrationReport, RiskRefusal> {
         let outcome = if let GlobalState::Halted { reason, .. } = &self.global_state {
             Err(RiskRefusal::GlobalHalted {
@@ -2387,7 +2510,7 @@ impl RiskEngine {
         } else {
             evaluate_concentration(input, limits)
         };
-        outcome.map_err(|r| self.refuse(r, RefCtx::new(None, None, None)))
+        outcome.map_err(|r| self.refuse(r, RefCtx::new(None, None, Some(now))))
     }
 }
 

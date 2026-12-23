@@ -121,11 +121,16 @@ fn refusals_route_through_uniform_refusal_counts() {
     let mut e = RiskEngine::new(limits, OtrConfig::default());
     let i = inst("AAA");
     assert!(
-        e.check_position_concentration(&i, Decimal::from(500), Decimal::from(1000))
-            .is_err()
+        e.check_position_concentration(
+            &i,
+            Decimal::from(500),
+            Decimal::from(1000),
+            chrono::Utc::now()
+        )
+        .is_err()
     );
     assert!(
-        e.check_mis_leverage(Decimal::from(5000), Decimal::from(1000))
+        e.check_mis_leverage(Decimal::from(5000), Decimal::from(1000), chrono::Utc::now())
             .is_err()
     );
     assert_eq!(e.total_refusals(), 2);

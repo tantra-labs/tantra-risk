@@ -304,11 +304,11 @@ fn equity_missing_refusals_carry_field() {
     });
     let i = inst(Exchange::Nse, "INFY");
     assert_eq!(
-        e.check_position_concentration(&i, Decimal::ONE, Decimal::ZERO),
+        e.check_position_concentration(&i, Decimal::ONE, Decimal::ZERO, chrono::Utc::now()),
         Err(missing(&i, ReferenceField::TotalEquity))
     );
     assert_eq!(
-        e.check_mis_leverage(Decimal::ONE, Decimal::ZERO),
+        e.check_mis_leverage(Decimal::ONE, Decimal::ZERO, chrono::Utc::now()),
         Err(RiskRefusal::MissingReferenceData {
             instrument: None,
             field: ReferenceField::TotalEquity

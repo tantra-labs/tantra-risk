@@ -58,6 +58,8 @@ pub enum StateScope {
     Registry(String),
     /// Per-scrip halt (instrument display form).
     Scrip(String),
+    /// Runtime configuration change (`limits`, `freeze_limit:<instrument>`, `otr_config`).
+    Config(String),
 }
 
 /// Audit record of one state transition (who, when, from, to, why).
@@ -79,9 +81,8 @@ pub struct StateChange {
 
 /// Structured record of one refusal, handed to [`RiskObserver::on_refusal`].
 ///
-/// `now` is the caller-supplied time; it is `None` for gate methods whose
-/// public signature takes no clock (concentration, MIS leverage, stop update,
-/// options suitability, portfolio concentration).
+/// `now` is the caller-supplied time. Every engine path fills it; the field
+/// stays an `Option` only for serde compatibility with older records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefusalRecord {
     /// Algo the check ran for, when known.

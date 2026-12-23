@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tantra_core::InstrumentId;
 
+/// Oldest snapshot version restore still accepts (no scrip halts).
+pub const RISK_SNAPSHOT_MIN_VERSION: u32 = 1;
+
 /// Current snapshot schema version.
-pub const RISK_SNAPSHOT_VERSION: u32 = 1;
+pub const RISK_SNAPSHOT_VERSION: u32 = 2;
 
 /// Serializable, deterministic image of the restart-relevant risk state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -60,6 +63,9 @@ pub struct RiskSnapshot {
     /// Whether a limit halt landed on top of an operator reduce-only setting.
     #[serde(default)]
     pub reduce_only_before_halt: bool,
+    /// Per-scrip OTR halts with their halt time (sorted by instrument; v2).
+    #[serde(default)]
+    pub scrip_halts: Vec<(InstrumentId, DateTime<Utc>)>,
 }
 
 impl RiskSnapshot {
@@ -85,8 +91,8 @@ impl RiskSnapshot {
 #[serde(rename_all = "snake_case")]
 pub enum RestoreScope {
     /// Only operator halts, reduce-only, circuit, registry and suspensions: for
-    /// a snapshot from an earlier trading day. Limit-breach halts are dropped
-    /// (a new day lifts them); a global one counts as reduce-only when its
+    /// a snapshot from an earlier trading day. Limit-breach halts, scrip halts
+    /// included, are dropped (a new day lifts them); a global one counts as reduce-only when its
     /// reduce-only-before-halt flag is set, else as active.
     HaltsOnly,
     /// Halts plus counters, loss, trackers and history: same trading day.
@@ -161,6 +167,12 @@ impl RiskEngine {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         scrip_trackers.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut scrip_halts: Vec<(InstrumentId, DateTime<Utc>)> = self
+            .scrip_halts
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        scrip_halts.sort_by(|a, b| a.0.cmp(&b.0));
         RiskSnapshot {
             version: RISK_SNAPSHOT_VERSION,
             taken_at,
@@ -208,6 +220,7 @@ impl RiskEngine {
                 .map(|(k, v)| (k.clone(), *v))
                 .collect(),
             reduce_only_before_halt: self.reduce_only_before_halt,
+            scrip_halts,
         }
     }
 
@@ -221,7 +234,7 @@ impl RiskEngine {
         snapshot: &RiskSnapshot,
         scope: RestoreScope,
     ) -> Result<(), SnapshotError> {
-        if snapshot.version != RISK_SNAPSHOT_VERSION {
+        if !(RISK_SNAPSHOT_MIN_VERSION..=RISK_SNAPSHOT_VERSION).contains(&snapshot.version) {
             return Err(SnapshotError::UnsupportedVersion {
                 found: snapshot.version,
                 expected: RISK_SNAPSHOT_VERSION,
@@ -229,6 +242,14 @@ impl RiskEngine {
         }
 
         self.merge_global(snapshot, scope);
+        // Scrip halts are order-to-trade limit halts: a new trading day lifts them
+        // (`roll_to_day` clears them), so only a same-day restore keeps them.
+        if scope == RestoreScope::Full {
+            for (inst, at) in &snapshot.scrip_halts {
+                let e = self.scrip_halts.entry(inst.clone()).or_insert(*at);
+                *e = (*e).min(*at);
+            }
+        }
         if self.market_circuit.is_none() {
             self.market_circuit = snapshot.market_circuit.clone();
         }

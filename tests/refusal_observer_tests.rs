@@ -94,7 +94,7 @@ fn quantity_refusal_carries_instrument() {
 }
 
 #[test]
-fn clockless_gate_refusal_has_no_now() {
+fn gate_refusal_carries_now() {
     let rec = Arc::new(Rec::default());
     let limits = RiskLimits {
         max_mis_leverage: Some(rust_decimal::Decimal::from(2)),
@@ -104,14 +104,15 @@ fn clockless_gate_refusal_has_no_now() {
     assert!(
         e.check_mis_leverage(
             rust_decimal::Decimal::from(500),
-            rust_decimal::Decimal::from(100)
+            rust_decimal::Decimal::from(100),
+            t0()
         )
         .is_err()
     );
     let got = rec.0.lock().unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].rule, "mis_leverage_exceeded");
-    assert_eq!(got[0].now, None);
+    assert_eq!(got[0].now, Some(t0()));
     assert_eq!(got[0].algo_id, None);
 }
 
