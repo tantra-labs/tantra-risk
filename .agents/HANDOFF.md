@@ -1,6 +1,6 @@
 # HANDOFF — tantra-risk
 
-**Status**: engine state is private and every resume or registry change names an operator (`13804f3`, gap `0011` closed). Open: `0012` (waits for typed decisions), `0015` (latency, needs an isolated host). Gap `0018` closed 2026-12-23 (`2bd195e`).
+**Status**: engine state is private and every resume or registry change names an operator (`13804f3`, gap `0011` closed). Gap `0012` closed 2026-12-24 (engine state and registry keyed on `AlgoId`, `f96fa95`). Open: `0015` (latency, needs an isolated host). Gap `0018` closed 2026-12-23 (`2bd195e`).
 **Date**: 2026-12-22 · Repo: `tantra-risk` · Branch: `main`
 
 ## Private engine state, audited resume (2026-12-22)
@@ -19,7 +19,6 @@
 ## Phase / Slice Status
 
 - Closed: 0016 `8053aab` (freeze_limits string keys), 0014 `8f6beeb` (commit-on-approve OTR, per-scrip halt, single `refuse()`), 0013 `578f926` (bounded metric labels).
-- Partial: 0012 `074e835` (qualified exchange, `AmbiguousExchange`, typed registry errors; needs `tantra-core` `0018` `Decision` typing), 0015 `bb53b80` (wasm32 clean via feature `prometheus-metrics`; bench mean ~4 µs; `taskset -c 0` pinned desktop `p99 = 7.613 µs`, `p99.99 = 31.918 µs > 15 µs` — isolated host / tail optimization + pushed CI pending).
 - Earlier: gaps 0006/0007, plan 0004 gates, plan 0002.
 
 ## Decisions & Discoveries
@@ -43,7 +42,7 @@
 
 ## Immediate Next Step
 
-- 0015: confirm/optimize `p99.99 < 15 µs` on an isolated (`isolcpus`) host and push CI. 0012: `tantra-core` `0018` (`Decision::PlaceOrder` typed `InstrumentId`/`AlgoId`).
+- 0015: confirm/optimize `p99.99 < 15 µs` on an isolated (`isolcpus`) host and push CI.
 
 ## Operating Invariants
 
