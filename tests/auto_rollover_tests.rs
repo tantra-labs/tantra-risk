@@ -149,6 +149,7 @@ fn a_fill_dated_tomorrow_does_not_clear_todays_loss() {
         fee: Money::inr(Decimal::ZERO),
         fee_breakdown: None,
         trace_context: None,
+        product: Product::Delivery,
     };
     e.record_fill(&fill);
     assert_eq!(e.daily_loss(), Decimal::from(50));
