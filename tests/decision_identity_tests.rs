@@ -4,7 +4,9 @@ mod support;
 
 use chrono::{DateTime, Utc};
 use proptest::prelude::*;
-use tantra_core::{Decision, Exchange, InstrumentId, OrderSide, Price, PriceBand, Quantity};
+use tantra_core::{
+    AlgoId, Decision, Exchange, InstrumentId, OrderSide, Price, PriceBand, Quantity,
+};
 use tantra_risk::{
     AlgoIdRegistry, AlgoRegistryError, OtrConfig, RiskEngine, RiskLimits, RiskRefusal,
 };
@@ -30,12 +32,17 @@ fn engine_with_freeze(entries: &[(Exchange, &str, u64)]) -> RiskEngine {
 }
 
 fn place(symbol: &str, qty: u64, limit: Option<Price>) -> Decision {
+    let instrument = if symbol.contains(':') {
+        InstrumentId::parse_qualified(symbol).expect("qualified")
+    } else {
+        id(Exchange::Nse, symbol)
+    };
     Decision::PlaceOrder {
-        symbol: symbol.to_string(),
+        instrument,
         side: OrderSide::Buy,
         qty: Quantity::from_u64(qty),
         price_limit: limit,
-        algo_id: ALGO.to_string(),
+        algo_id: AlgoId::parse(ALGO).expect("algo"),
         rationale: None,
     }
 }
@@ -94,37 +101,41 @@ fn qualified_bse_uses_own_price_band() {
     ));
 }
 
+fn place_json(instrument_key: &str, value: &str) -> serde_json::Value {
+    let mut v = serde_json::to_value(place("INFY", 500, None)).expect("ser");
+    let o = v.as_object_mut().expect("object");
+    o.remove("instrument");
+    o.remove("symbol");
+    o.insert(instrument_key.to_string(), serde_json::json!(value));
+    v
+}
+
 #[test]
-fn bare_symbol_only_under_nfo_is_ambiguous() {
+fn legacy_symbol_key_reads_as_nse_not_nfo() {
     let mut e = engine_with_freeze(&[(Exchange::Nfo, "NIFTY", 100)]);
-    let r = e.check_decision(&place("NIFTY", 1, None), now());
-    assert!(matches!(r, Err(RiskRefusal::AmbiguousExchange { ref symbol }) if symbol == "NIFTY"));
-    assert_eq!(r.expect_err("refused").rule(), "ambiguous_exchange");
+    let d: Decision = serde_json::from_value(place_json("symbol", "NIFTY")).expect("legacy");
+    let Decision::PlaceOrder { instrument, .. } = &d else {
+        panic!("place order");
+    };
+    assert_eq!(instrument.exchange(), Exchange::Nse);
+    assert!(e.check_decision(&d, now()).is_ok());
 }
 
 #[test]
-fn bare_symbol_under_band_only_non_nse_is_ambiguous() {
-    let mut e = engine_with_freeze(&[]);
-    let band = PriceBand::try_new(
-        Price::from_rupees("1.00").expect("p"),
-        Price::from_rupees("9.00").expect("p"),
-        Price::from_rupees("5.00").expect("p"),
-    )
-    .expect("band");
-    e.set_price_band(id(Exchange::Mcx, "GOLD"), band);
+fn explicit_nfo_instrument_uses_nfo_freeze_entry() {
+    let mut e = engine_with_freeze(&[(Exchange::Nfo, "NIFTY", 100)]);
+    let d: Decision =
+        serde_json::from_value(place_json("instrument", "NFO:NIFTY")).expect("qualified");
     assert!(matches!(
-        e.check_decision(&place("gold", 1, None), now()),
-        Err(RiskRefusal::AmbiguousExchange { .. })
+        e.check_decision(&d, now()),
+        Err(RiskRefusal::FreezeLimitExceeded { .. })
     ));
 }
 
 #[test]
-fn bare_symbol_under_two_exchanges_is_ambiguous() {
-    let mut e = engine_with_freeze(&[(Exchange::Nse, "TCS", 1000), (Exchange::Bse, "TCS", 20)]);
-    assert!(matches!(
-        e.check_decision(&place("TCS", 1, None), now()),
-        Err(RiskRefusal::AmbiguousExchange { .. })
-    ));
+fn bare_instrument_string_fails_to_deserialise() {
+    let r: Result<Decision, _> = serde_json::from_value(place_json("instrument", "NIFTY"));
+    assert!(r.is_err());
 }
 
 #[test]
@@ -138,16 +149,11 @@ fn bare_symbol_under_nse_only_or_unconfigured_resolves_to_nse() {
 }
 
 #[test]
-fn malformed_qualifier_is_invalid_order() {
-    let mut e = engine_with_freeze(&[]);
+fn malformed_qualifier_fails_to_deserialise() {
     for s in ["XXX:TCS", "NSE:BSE:TCS", ":TCS", "NSE:"] {
-        assert!(
-            matches!(
-                e.check_decision(&place(s, 1, None), now()),
-                Err(RiskRefusal::InvalidOrder { .. })
-            ),
-            "{s}"
-        );
+        assert!(InstrumentId::parse_qualified(s).is_err(), "{s}");
+        let r: Result<Decision, _> = serde_json::from_value(place_json("instrument", s));
+        assert!(r.is_err(), "{s}");
     }
 }
 
@@ -176,8 +182,8 @@ fn registry_errors_are_typed() {
 proptest! {
     #[test]
     fn qualified_parsing_never_panics(s in ".{0,40}") {
-        let mut e = engine_with_freeze(&[]);
-        let _ = e.check_decision(&place(&s, 1, None), now());
+        let _ = InstrumentId::parse_qualified(&s);
+        let _ = serde_json::from_value::<Decision>(place_json("instrument", &s));
     }
 
     #[test]

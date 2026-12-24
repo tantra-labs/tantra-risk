@@ -38,7 +38,7 @@ fn modify(i: &InstrumentId, qty: Option<u64>, price: Option<&str>, algo: &str) -
         instrument: i.clone(),
         new_qty: qty.map(Quantity::from_u64),
         new_price: price.map(p),
-        algo_id: algo.to_string(),
+        algo_id: tantra_core::AlgoId::new(algo),
         rationale: None,
     }
 }
@@ -255,11 +255,11 @@ fn cancels(i: &InstrumentId) -> [Decision; 2] {
     [
         Decision::CancelOrder {
             instrument: i.clone(),
-            algo_id: Some(ALGO.to_string()),
+            algo_id: Some(tantra_core::AlgoId::new(ALGO)),
             rationale: None,
         },
         Decision::CancelAll {
-            algo_id: Some(ALGO.to_string()),
+            algo_id: Some(tantra_core::AlgoId::new(ALGO)),
             reason: None,
         },
     ]

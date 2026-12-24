@@ -11,8 +11,8 @@ mod support;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use tantra_core::{
-    Decision, Exchange, InstrumentId, Money, OrderRequest, OrderSide, OrderType, PositionSide,
-    PositionSizingRequest, Price, PriceBand, Quantity, RiskBudget, SizingMethod,
+    AlgoId, Decision, Exchange, InstrumentId, Money, OrderRequest, OrderSide, OrderType,
+    PositionSide, PositionSizingRequest, Price, PriceBand, Quantity, RiskBudget, SizingMethod,
 };
 use tantra_risk::{
     AlgoState, GlobalState, OtrConfig, RiskEngine, RiskError, RiskLimits, RiskRefusal,
@@ -139,31 +139,31 @@ fn reduce_only_enforced_on_check_decision() {
     let now = Utc::now();
 
     let buy = Decision::PlaceOrder {
-        symbol: "INFY".to_string(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "INFY").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::from_u64(10),
         price_limit: None,
-        algo_id: "algo-1".to_string(),
+        algo_id: AlgoId::parse("algo-1").unwrap(),
         rationale: None,
     };
     let sell = Decision::PlaceOrder {
-        symbol: "INFY".to_string(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "INFY").unwrap(),
         side: OrderSide::Sell,
         qty: Quantity::from_u64(10),
         price_limit: None,
-        algo_id: "algo-1".to_string(),
+        algo_id: AlgoId::parse("algo-1").unwrap(),
         rationale: None,
     };
     let modify = Decision::ModifyOrder {
         instrument: nse("INFY"),
         new_qty: Some(Quantity::from_u64(20)),
         new_price: None,
-        algo_id: "algo-1".to_string(),
+        algo_id: AlgoId::parse("algo-1").unwrap(),
         rationale: None,
     };
     let cancel = Decision::CancelOrder {
         instrument: nse("INFY"),
-        algo_id: Some("algo-1".to_string()),
+        algo_id: Some(AlgoId::parse("algo-1").unwrap()),
         rationale: None,
     };
 

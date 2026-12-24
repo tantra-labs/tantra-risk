@@ -307,11 +307,11 @@ fn check_order_fast_and_check_decision_roll() {
     e.roll_to(today());
     e.record_realized_loss(Decimal::from(30));
     let d = Decision::PlaceOrder {
-        symbol: "INFY".to_string(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "INFY").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::from_u64(1),
         price_limit: None,
-        algo_id: "a1".to_string(),
+        algo_id: AlgoId::new("a1"),
         rationale: None,
     };
     let _ = e.check_decision(&d, tomorrow());

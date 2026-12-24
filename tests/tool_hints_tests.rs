@@ -1,6 +1,6 @@
 //! Exhaustive tests for the MCP tool-risk classification hook.
 
-use tantra_core::{Decision, Exchange, InstrumentId, OrderSide, Quantity};
+use tantra_core::{AlgoId, Decision, Exchange, InstrumentId, OrderSide, Quantity};
 use tantra_risk::{ToolRiskHint, risk_classification};
 
 fn any_instrument() -> InstrumentId {
@@ -25,11 +25,11 @@ fn hold_is_read_only() {
 #[test]
 fn place_order_is_destructive() {
     let decision = Decision::PlaceOrder {
-        symbol: "RELIANCE".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::from_u64(1),
         price_limit: None,
-        algo_id: "test-algo".into(),
+        algo_id: AlgoId::parse("test-algo").unwrap(),
         rationale: None,
     };
     assert_eq!(risk_classification(&decision), ToolRiskHint::Destructive);
@@ -41,7 +41,7 @@ fn modify_order_is_destructive() {
         instrument: any_instrument(),
         new_qty: Some(Quantity::from_u64(2)),
         new_price: None,
-        algo_id: "test-algo".into(),
+        algo_id: AlgoId::parse("test-algo").unwrap(),
         rationale: None,
     };
     assert_eq!(risk_classification(&decision), ToolRiskHint::Destructive);

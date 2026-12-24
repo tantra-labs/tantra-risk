@@ -276,6 +276,8 @@ pub enum RiskRefusal {
     /// A bare symbol is configured under a non-NSE exchange (or several), so
     /// the venue cannot be inferred; the caller must qualify it as
     /// `EXCHANGE:SYMBOL` (fail-closed; tantra-risk gap 0012).
+    ///
+    /// Not produced since schema v22: `PlaceOrder` carries a typed instrument (core plan 0008).
     AmbiguousExchange {
         /// The bare symbol as submitted
         symbol: String,

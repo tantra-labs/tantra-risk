@@ -1365,12 +1365,9 @@ impl RiskEngine {
     ///
     /// # Exchange resolution for `PlaceOrder` (gap 0012 item 2)
     ///
-    /// `Decision::PlaceOrder` carries a bare `symbol: String`. A symbol of the
-    /// form `EXCHANGE:SYMBOL` (exactly one `:`) selects that exchange; a
-    /// malformed prefix or extra `:` is `InvalidOrder`. A bare symbol resolves
-    /// to NSE unless it is configured (freeze limit or price band) under any
-    /// non-NSE exchange, in which case it is refused with
-    /// `AmbiguousExchange` (fail-closed: the caller must qualify it).
+    /// The instrument comes typed from the decision (core plan 0008): explicit
+    /// exchanges use their own freeze/band entries; legacy bare symbols were
+    /// mapped to NSE when the decision was read.
     pub fn check_decision(
         &mut self,
         decision: &Decision,
@@ -1387,29 +1384,28 @@ impl RiskEngine {
 
         match decision {
             Decision::PlaceOrder {
-                symbol,
+                instrument,
                 side,
                 qty,
                 price_limit,
                 algo_id,
                 ..
-            } => {
-                let inst = match self.resolve_place_order_instrument(symbol) {
-                    Ok(id) => id,
-                    Err(r) => {
-                        return Err(
-                            self.refuse(r, RefCtx::new(Some(algo_id.as_str()), None, Some(now)))
-                        );
-                    }
-                };
-                self.evaluate_core(algo_id, &inst, *side, *qty, *price_limit, now, None, false)
-            }
+            } => self.evaluate_core(
+                algo_id.as_str(),
+                instrument,
+                *side,
+                *qty,
+                *price_limit,
+                now,
+                None,
+                false,
+            ),
             Decision::Hold { .. } => Ok(()),
             // Cancels are always allowed, including under global halt, reduce-only,
             // market circuit and algo halt: they only reduce risk.
             Decision::CancelAll { algo_id, .. } => {
                 if let Some(id) = algo_id {
-                    self.record_cancellation(id, now);
+                    self.record_cancellation(id.as_str(), now);
                 }
                 Ok(())
             }
@@ -1420,7 +1416,7 @@ impl RiskEngine {
                 ..
             } => {
                 if let Some(id) = algo_id {
-                    self.record_cancellation_for_scrip(id, instrument, now);
+                    self.record_cancellation_for_scrip(id.as_str(), instrument, now);
                 }
                 Ok(())
             }
@@ -1448,16 +1444,16 @@ impl RiskEngine {
                     ));
                 }
                 // Pure checks first; OTR is recorded only on approval (gap 0014).
-                self.check_gate_state(algo_id, GateOp::Modify, now)?;
+                self.check_gate_state(algo_id.as_str(), GateOp::Modify, now)?;
                 if let Err(r) = self.check_modify_reference(instrument, *new_qty, *new_price, now) {
                     return Err(self.refuse(
                         r,
                         RefCtx::new(Some(algo_id.as_str()), Some(instrument), Some(now)),
                     ));
                 }
-                self.check_daily_loss(algo_id, GateOp::Modify, now)?;
-                self.check_otr(algo_id, instrument, now, true)?;
-                self.commit_otr(algo_id, instrument, GateOp::Modify, now);
+                self.check_daily_loss(algo_id.as_str(), GateOp::Modify, now)?;
+                self.check_otr(algo_id.as_str(), instrument, now, true)?;
+                self.commit_otr(algo_id.as_str(), instrument, GateOp::Modify, now);
                 Ok(())
             }
         }
@@ -1609,25 +1605,6 @@ impl RiskEngine {
             order.trace_context.as_ref(),
             reduces_position,
         )
-    }
-
-    /// Resolve the instrument of a `PlaceOrder` symbol (see `check_decision`).
-    fn resolve_place_order_instrument(&self, symbol: &str) -> Result<InstrumentId, RiskRefusal> {
-        let invalid = |e: String| RiskRefusal::InvalidOrder { error: e };
-        if symbol.contains(':') {
-            return InstrumentId::parse_qualified(symbol).map_err(|e| invalid(e.to_string()));
-        }
-        let inst =
-            InstrumentId::try_new(Exchange::Nse, symbol).map_err(|e| invalid(e.to_string()))?;
-        let elsewhere =
-            |id: &InstrumentId| id.exchange() != Exchange::Nse && id.symbol() == inst.symbol();
-        if self.limits.freeze_limits.keys().any(elsewhere) || self.price_bands.keys().any(elsewhere)
-        {
-            return Err(RiskRefusal::AmbiguousExchange {
-                symbol: symbol.to_string(),
-            });
-        }
-        Ok(inst)
     }
 
     /// Core synchronous risk evaluation pipeline instrumented with OpenTelemetry
