@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use tantra_core::AlgoId;
 use tantra_core::InstrumentId;
 
 /// Oldest snapshot version restore still accepts (no scrip halts).
@@ -181,13 +182,13 @@ impl RiskEngine {
             algo_states: self
                 .algo_states
                 .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
+                .map(|(k, v)| (k.as_str().to_string(), v.clone()))
                 .collect(),
             algo_registry: self.algo_registry.entries().into_iter().collect(),
             algo_trackers: self
                 .algo_trackers
                 .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
+                .map(|(k, v)| (k.as_str().to_string(), v.clone()))
                 .collect(),
             scrip_trackers,
             refusal_counts: self
@@ -198,26 +199,26 @@ impl RiskEngine {
             cumulative_turnover: self
                 .cumulative_turnover
                 .iter()
-                .map(|(k, v)| (k.clone(), *v))
+                .map(|(k, v)| (k.as_str().to_string(), *v))
                 .collect(),
             cumulative_pnl: self
                 .cumulative_pnl
                 .iter()
-                .map(|(k, v)| (k.clone(), *v))
+                .map(|(k, v)| (k.as_str().to_string(), *v))
                 .collect(),
             order_history: self.order_history.iter().copied().collect(),
             daily_loss: self.daily_loss,
             daily_loss_by_algo: self
                 .daily_loss_by_algo
                 .iter()
-                .map(|(k, v)| (k.clone(), *v))
+                .map(|(k, v)| (k.as_str().to_string(), *v))
                 .collect(),
             session_day: self.session_day,
             global_halt_cause: self.global_halt_cause,
             algo_halt_causes: self
                 .algo_halt_causes
                 .iter()
-                .map(|(k, v)| (k.clone(), *v))
+                .map(|(k, v)| (k.as_str().to_string(), *v))
                 .collect(),
             reduce_only_before_halt: self.reduce_only_before_halt,
             scrip_halts,
@@ -257,7 +258,7 @@ impl RiskEngine {
             if st.is_halted() {
                 let snap_cause = snapshot
                     .algo_halt_causes
-                    .get(id)
+                    .get(id.as_str())
                     .copied()
                     .unwrap_or(HaltCause::Operator);
                 if snap_cause.is_limit() && scope == RestoreScope::HaltsOnly {
@@ -267,11 +268,11 @@ impl RiskEngine {
                 // order-to-trade, then daily loss (which lets closing orders through).
                 let cur_cause = self
                     .algo_states
-                    .get(id)
+                    .get(id.as_str())
                     .is_some_and(AlgoState::is_halted)
                     .then(|| {
                         self.algo_halt_causes
-                            .get(id)
+                            .get(id.as_str())
                             .copied()
                             .unwrap_or(HaltCause::Operator)
                     });
@@ -283,10 +284,13 @@ impl RiskEngine {
                 if keep {
                     continue;
                 }
-                self.algo_states.insert(id.clone(), st.clone());
-                self.algo_halt_causes.insert(id.clone(), snap_cause);
-            } else if !self.algo_states.contains_key(id) {
-                self.algo_states.insert(id.clone(), st.clone());
+                self.algo_states
+                    .insert(AlgoId::new(id.as_str()), st.clone());
+                self.algo_halt_causes
+                    .insert(AlgoId::new(id.as_str()), snap_cause);
+            } else if !self.algo_states.contains_key(id.as_str()) {
+                self.algo_states
+                    .insert(AlgoId::new(id.as_str()), st.clone());
             }
         }
         for (id, st) in &snapshot.algo_registry {
@@ -298,13 +302,16 @@ impl RiskEngine {
                 }
                 _ => st.clone(),
             };
-            self.algo_registry.set_status(id.clone(), merged);
+            self.algo_registry.set_status(id.as_str(), merged);
         }
 
         if scope == RestoreScope::Full {
             self.daily_loss = self.daily_loss.max(snapshot.daily_loss);
             for (k, v) in &snapshot.daily_loss_by_algo {
-                let e = self.daily_loss_by_algo.entry(k.clone()).or_insert(*v);
+                let e = self
+                    .daily_loss_by_algo
+                    .entry(AlgoId::new(k.as_str()))
+                    .or_insert(*v);
                 *e = (*e).max(*v);
             }
             if self.session_day.is_none() {
@@ -313,11 +320,17 @@ impl RiskEngine {
                     .or_else(|| Some(RiskEngine::trading_day(snapshot.taken_at)));
             }
             for (k, v) in &snapshot.cumulative_turnover {
-                let e = self.cumulative_turnover.entry(k.clone()).or_insert(*v);
+                let e = self
+                    .cumulative_turnover
+                    .entry(AlgoId::new(k.as_str()))
+                    .or_insert(*v);
                 *e = (*e).max(*v);
             }
             for (k, v) in &snapshot.cumulative_pnl {
-                let e = self.cumulative_pnl.entry(k.clone()).or_insert(*v);
+                let e = self
+                    .cumulative_pnl
+                    .entry(AlgoId::new(k.as_str()))
+                    .or_insert(*v);
                 *e = (*e).min(*v);
             }
             for (k, v) in &snapshot.refusal_counts {
@@ -325,9 +338,9 @@ impl RiskEngine {
                 *e = (*e).max(*v);
             }
             for (k, t) in &snapshot.algo_trackers {
-                let cur = self.algo_trackers.get(k).cloned();
+                let cur = self.algo_trackers.get(k.as_str()).cloned();
                 merge_tracker(cur.as_ref(), t, k, |k, t| {
-                    self.algo_trackers.insert(k, t);
+                    self.algo_trackers.insert(AlgoId::new(k), t);
                 });
             }
             for (k, t) in &snapshot.scrip_trackers {
@@ -423,7 +436,7 @@ impl RiskEngine {
             .algo_states
             .iter()
             .filter(|(_, s)| s.is_halted())
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k.as_str().to_string())
             .collect();
         for (id, st) in self.algo_registry.entries() {
             if matches!(st, AlgoRegistrationStatus::Suspended { .. }) {

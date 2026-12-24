@@ -10,7 +10,7 @@ fn test_register_and_check() {
     let mut registry = AlgoIdRegistry::new();
     assert!(registry.is_empty());
 
-    registry.register("algo-1");
+    registry.register(tantra_core::AlgoId::new("algo-1"));
     assert_eq!(registry.len(), 1);
     assert!(registry.is_registered_and_active("algo-1").is_ok());
     assert!(registry.is_registered_and_active("algo-unknown").is_err());
@@ -19,7 +19,7 @@ fn test_register_and_check() {
 #[test]
 fn test_suspend_and_reactivate() {
     let mut registry = AlgoIdRegistry::new();
-    registry.register("algo-1");
+    registry.register(tantra_core::AlgoId::new("algo-1"));
 
     registry.suspend("algo-1", "SEBI regulatory query");
     assert!(registry.is_registered_and_active("algo-1").is_err());
@@ -31,7 +31,7 @@ fn test_suspend_and_reactivate() {
 #[test]
 fn test_unregister() {
     let mut registry = AlgoIdRegistry::new();
-    registry.register("algo-1");
+    registry.register(tantra_core::AlgoId::new("algo-1"));
     registry.unregister("algo-1");
     assert!(registry.is_empty());
     assert!(registry.is_registered_and_active("algo-1").is_err());

@@ -257,8 +257,8 @@ fn test_prometheus_metrics_lifecycle() {
     metrics.record_evaluation_duration(0.000_014_000); // 14 µs
 
     let mut reg = tantra_risk::AlgoIdRegistry::new();
-    reg.register("algo-alpha");
-    reg.register("algo-beta");
+    reg.register(tantra_core::AlgoId::new("algo-alpha"));
+    reg.register(tantra_core::AlgoId::new("algo-beta"));
     let reg = &reg;
 
     // 2. Record evaluated decisions
@@ -577,7 +577,11 @@ fn test_check_order_fast_all_refusal_variants() {
 
     // 3. Algo halt
     let mut a_engine = engine.clone();
-    a_engine.halt_algo("fast-algo", "Algo halt test", now);
+    a_engine.halt_algo(
+        &tantra_core::AlgoId::new("fast-algo"),
+        "Algo halt test",
+        now,
+    );
     assert!(matches!(
         a_engine.check_order_fast(
             "fast-algo",

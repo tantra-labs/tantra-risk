@@ -81,7 +81,7 @@ fn modify_refused_over_the_daily_loss_limit() {
 #[test]
 fn modify_refused_when_algo_halted() {
     let (mut e, i) = banded_engine(RiskLimits::default());
-    e.halt_algo(ALGO, "manual", now());
+    e.halt_algo(&tantra_core::AlgoId::new(ALGO), "manual", now());
     let r = e.check_decision(&modify(&i, Some(5), None, ALGO), now());
     assert!(matches!(r, Err(RiskRefusal::AlgoHalted { .. })), "{r:?}");
 }
@@ -270,7 +270,7 @@ fn cancels_allowed_under_halt_circuit_and_algo_halt() {
     let (mut e, i) = banded_engine(RiskLimits::default());
     e.halt_global("kill", now());
     e.trigger_market_circuit("NIFTY", 10, None, now());
-    e.halt_algo(ALGO, "manual", now());
+    e.halt_algo(&tantra_core::AlgoId::new(ALGO), "manual", now());
     for d in cancels(&i) {
         assert!(e.check_decision(&d, now()).is_ok(), "{d:?}");
     }

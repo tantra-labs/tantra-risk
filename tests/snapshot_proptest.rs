@@ -24,7 +24,7 @@ proptest! {
     ) {
         let mut src = engine();
         match g { 1 => { let _ = src.set_reduce_only_by(&support::op(), ts(1)); } 2 => src.halt_global("p", ts(1)), _ => {} }
-        for a in &algos { src.halt_algo(a, "r", ts(2)); }
+        for a in &algos { src.halt_algo(&tantra_core::AlgoId::new(a.as_str()), "r", ts(2)); }
         support::seed(&mut src, ts(5000), |s| {
             s.daily_loss = Decimal::new(cents, 2);
             s.order_history.extend(hist.iter().map(|h| ts(*h)));

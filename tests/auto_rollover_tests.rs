@@ -179,7 +179,7 @@ fn operator_global_halt_survives_day_change() {
 fn operator_algo_halt_survives_day_change() {
     let mut e = engine();
     e.roll_to(today());
-    e.halt_algo("a1", "operator", today());
+    e.halt_algo(&AlgoId::new("a1"), "operator", today());
     e.roll_to(tomorrow());
     assert!(e.algo_state("a1").unwrap().is_halted());
     assert_eq!(e.algo_halt_cause("a1"), Some(HaltCause::Operator));
@@ -258,8 +258,8 @@ fn breach_does_not_downgrade_operator_halts() {
         GlobalState::Halted { reason, .. } => assert_eq!(reason, "operator"),
         other => panic!("unexpected {other:?}"),
     }
-    e.halt_algo("a1", "operator", today());
-    e.halt_algo_for_breach("a1", "otr", today());
+    e.halt_algo(&AlgoId::new("a1"), "operator", today());
+    e.halt_algo_for_breach(&AlgoId::new("a1"), "otr", today());
     assert_eq!(e.algo_halt_cause("a1"), Some(HaltCause::Operator));
 }
 
@@ -270,7 +270,7 @@ fn observer_sees_day_rollover_with_system_operator() {
     e.roll_to(today());
     let _ = e.set_reduce_only_by(&support::op(), today());
     e.halt_global_for_breach("loss", today());
-    e.halt_algo_for_breach("a1", "otr", today());
+    e.halt_algo_for_breach(&AlgoId::new("a1"), "otr", today());
     let before = rec.0.lock().unwrap().len();
     e.roll_to(tomorrow());
     let got = rec.0.lock().unwrap();
@@ -337,8 +337,8 @@ fn snapshot_round_trip_keeps_causes_and_flag() {
     let mut e = engine();
     let _ = e.set_reduce_only_by(&support::op(), today());
     e.halt_global_for_breach("loss", today());
-    e.halt_algo_for_breach("a1", "otr", today());
-    e.halt_algo("a2", "op", today());
+    e.halt_algo_for_breach(&AlgoId::new("a1"), "otr", today());
+    e.halt_algo(&AlgoId::new("a2"), "op", today());
     let snap = e.snapshot(today());
     assert_eq!(snap.global_halt_cause, Some(HaltCause::LimitBreach));
     assert_eq!(
@@ -365,7 +365,7 @@ fn snapshot_round_trip_keeps_causes_and_flag() {
 fn old_snapshot_without_cause_fields_counts_halt_as_operator() {
     let mut e = engine();
     e.halt_global("kill", today());
-    e.halt_algo("a1", "x", today());
+    e.halt_algo(&AlgoId::new("a1"), "x", today());
     let mut v = serde_json::to_value(e.snapshot(today())).unwrap();
     let o = v.as_object_mut().unwrap();
     o.remove("global_halt_cause");
@@ -407,8 +407,8 @@ fn scope_at_cases() {
 fn halts_only_drops_limit_halts_keeps_operator_halts() {
     let mut e = engine();
     e.halt_global_for_breach("loss", today());
-    e.halt_algo_for_breach("a1", "otr", today());
-    e.halt_algo("a2", "op", today());
+    e.halt_algo_for_breach(&AlgoId::new("a1"), "otr", today());
+    e.halt_algo(&AlgoId::new("a2"), "op", today());
     let snap = e.snapshot(today());
     let mut fresh = engine();
     fresh
@@ -480,10 +480,10 @@ fn restore_merge_is_never_relaxing_and_idempotent() {
 
     // Algo: operator halt is not replaced by a breach halt.
     let mut a = engine();
-    a.halt_algo_for_breach("a1", "otr", today());
+    a.halt_algo_for_breach(&AlgoId::new("a1"), "otr", today());
     let a_snap = a.snapshot(today());
     let mut cur = engine();
-    cur.halt_algo("a1", "op", today());
+    cur.halt_algo(&AlgoId::new("a1"), "op", today());
     cur.restore_restrictive(&a_snap, RestoreScope::Full)
         .unwrap();
     assert_eq!(cur.algo_halt_cause("a1"), Some(HaltCause::Operator));

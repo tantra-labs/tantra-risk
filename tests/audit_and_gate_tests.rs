@@ -1,4 +1,5 @@
 //! Gap 0011 additive: operator audit, observer, RiskGate/RiskControl split, tracker cap on records.
+use tantra_core::AlgoId;
 
 mod support;
 
@@ -49,7 +50,7 @@ fn observer_receives_state_changes() {
     let rec = Arc::new(Rec::default());
     let mut e = RiskEngine::unconfigured().with_observer(rec.clone());
     e.resume_global_by(&op(), t0()).unwrap();
-    e.register_algo_by(&op(), "A1", t0());
+    e.register_algo_by(&op(), &AlgoId::new("A1"), t0());
     let got = rec.0.lock().unwrap();
     assert_eq!(got.len(), 2);
     assert_eq!(got[1].scope, StateScope::Registry("A1".into()));
@@ -60,8 +61,8 @@ fn observer_receives_state_changes() {
 #[test]
 fn limit_halts_by_only_clears_breach_halts() {
     let mut e = RiskEngine::default();
-    e.halt_algo_for_breach("A1", "otr", t0());
-    e.halt_algo("A2", "manual", t0());
+    e.halt_algo_for_breach(&AlgoId::new("A1"), "otr", t0());
+    e.halt_algo(&AlgoId::new("A2"), "manual", t0());
     let cs = e.resume_limit_halts_by(&op(), t0());
     assert_eq!(cs.len(), 1);
     assert_eq!(cs[0].scope, StateScope::Algo("A1".into()));
@@ -162,7 +163,7 @@ fn plain_resume_refuses_limit_breach_global_halt() {
 #[test]
 fn plain_resume_refuses_limit_breach_algo_halt() {
     let mut e = RiskEngine::default();
-    e.halt_algo_for_breach("A1", "otr", t0());
+    e.halt_algo_for_breach(&AlgoId::new("A1"), "otr", t0());
     let err = e.resume_algo_by(&op(), "A1", t0()).unwrap_err();
     assert_eq!(
         err,
@@ -179,7 +180,7 @@ fn plain_resume_refuses_limit_breach_algo_halt() {
 fn plain_resume_still_works_for_operator_halts() {
     let mut e = RiskEngine::default();
     e.halt_global("manual", t0());
-    e.halt_algo("A1", "manual", t0());
+    e.halt_algo(&AlgoId::new("A1"), "manual", t0());
     assert!(e.resume_global_by(&op(), t0()).is_ok());
     assert!(e.resume_algo_by(&op(), "A1", t0()).is_ok());
     assert!(e.global_state().is_active());
@@ -193,8 +194,8 @@ fn halts_emit_state_changes() {
     // Breach first: a breach never downgrades an operator halt, so it would be ignored after.
     e.halt_global_for_breach("loss", t0());
     e.halt_global("manual", t0());
-    e.halt_algo("A1", "stop", t0());
-    e.halt_algo_for_breach("A2", "otr", t0());
+    e.halt_algo(&AlgoId::new("A1"), "stop", t0());
+    e.halt_algo_for_breach(&AlgoId::new("A2"), "otr", t0());
     let got = rec.0.lock().unwrap();
     assert_eq!(got.len(), 4);
     assert_eq!(

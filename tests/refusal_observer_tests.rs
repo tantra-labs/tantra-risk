@@ -1,4 +1,5 @@
 //! Gap 0011: `RiskObserver::on_refusal` wiring and golden JSON vectors.
+use tantra_core::AlgoId;
 
 mod support;
 
@@ -57,7 +58,7 @@ fn unregistered_and_algo_halt_refusals_are_observed() {
         RiskEngine::new(RiskLimits::default(), OtrConfig::default()).with_observer(rec.clone());
     assert!(fast(&mut e, "NOPE", t0()).is_err());
     support::register(&mut e, "A1");
-    e.halt_algo("A1", "stop", t0());
+    e.halt_algo(&AlgoId::new("A1"), "stop", t0());
     assert!(fast(&mut e, "A1", t0()).is_err());
     let got = rec.0.lock().unwrap();
     assert_eq!(got.len(), 2);

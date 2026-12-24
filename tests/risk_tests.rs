@@ -1,3 +1,4 @@
+use tantra_core::AlgoId;
 mod support;
 
 use chrono::Utc;
@@ -59,7 +60,11 @@ fn test_per_algo_halt() {
     );
 
     // Halt erratic-algo only
-    engine.halt_algo("erratic-algo", "Manual kill-switch invoked", now);
+    engine.halt_algo(
+        &AlgoId::new("erratic-algo"),
+        "Manual kill-switch invoked",
+        now,
+    );
 
     assert!(matches!(
         engine.check_order(&req_bad, now),

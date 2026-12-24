@@ -161,7 +161,7 @@ pub trait RiskControl: RiskGate {
     fn register_algo_by(
         &mut self,
         operator: &OperatorId,
-        algo_id: &str,
+        algo_id: &tantra_core::AlgoId,
         now: DateTime<Utc>,
     ) -> StateChange;
     /// Audited registry suspension.

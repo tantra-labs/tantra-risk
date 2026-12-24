@@ -9,6 +9,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tantra_core::AlgoId;
 
 /// Why an algo ID failed the registry check.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -48,7 +49,7 @@ pub enum AlgoRegistrationStatus {
 #[derive(Debug, Clone, Default)]
 pub struct AlgoIdRegistry {
     /// Map of algo ID to registration status.
-    registry: HashMap<String, AlgoRegistrationStatus>,
+    registry: HashMap<AlgoId, AlgoRegistrationStatus>,
 }
 
 impl AlgoIdRegistry {
@@ -60,15 +61,15 @@ impl AlgoIdRegistry {
     }
 
     /// Register a new algo ID as active.
-    pub fn register(&mut self, algo_id: impl Into<String>) {
+    pub fn register(&mut self, algo_id: AlgoId) {
         self.registry
-            .insert(algo_id.into(), AlgoRegistrationStatus::Active);
+            .insert(algo_id, AlgoRegistrationStatus::Active);
     }
 
     /// Suspend a registered algo ID.
     pub fn suspend(&mut self, algo_id: &str, reason: impl Into<String>) {
         self.registry.insert(
-            algo_id.to_string(),
+            AlgoId::new(algo_id),
             AlgoRegistrationStatus::Suspended {
                 reason: reason.into(),
             },
@@ -78,7 +79,7 @@ impl AlgoIdRegistry {
     /// Reactivate a suspended algo ID.
     pub fn reactivate(&mut self, algo_id: &str) {
         self.registry
-            .insert(algo_id.to_string(), AlgoRegistrationStatus::Active);
+            .insert(AlgoId::new(algo_id), AlgoRegistrationStatus::Active);
     }
 
     /// Remove an algo ID from the registry.
@@ -126,7 +127,10 @@ impl AlgoIdRegistry {
 
     /// Returns all registered algo IDs.
     pub fn registered_ids(&self) -> Vec<String> {
-        self.registry.keys().cloned().collect()
+        self.registry
+            .keys()
+            .map(|k| k.as_str().to_string())
+            .collect()
     }
 
     /// All entries, sorted by algo id (deterministic).
@@ -134,7 +138,7 @@ impl AlgoIdRegistry {
         let mut v: Vec<_> = self
             .registry
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.as_str().to_string(), v.clone()))
             .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
@@ -150,7 +154,7 @@ impl AlgoIdRegistry {
 
     /// Set an algo id's status; `NotRegistered` removes the entry.
     pub fn set_status(&mut self, algo_id: impl Into<String>, status: AlgoRegistrationStatus) {
-        let id = algo_id.into();
+        let id = AlgoId::new(algo_id.into());
         if status == AlgoRegistrationStatus::NotRegistered {
             self.registry.remove(&id);
         } else {

@@ -1,5 +1,6 @@
 //! After the daily-loss limit trips, an order the caller attests only reduces a held position
 //! still passes. No other halt lets it through.
+use tantra_core::AlgoId;
 
 mod support;
 
@@ -80,7 +81,7 @@ fn operator_halts_refuse_closing_orders_even_after_a_loss() {
     let mut e = engine(Some(50), Some(100));
     e.record_pnl("a1", Decimal::from(-100), now());
     assert!(e.check_order(&req("a1"), now()).is_err());
-    e.halt_algo("a1", "operator", now());
+    e.halt_algo(&AlgoId::new("a1"), "operator", now());
     assert!(matches!(
         e.check_order_reducing(&req("a1"), now()),
         Err(RiskRefusal::AlgoHalted { .. })
@@ -95,7 +96,7 @@ fn operator_halts_refuse_closing_orders_even_after_a_loss() {
 #[test]
 fn an_order_to_trade_halt_refuses_closing_orders() {
     let mut e = engine(Some(100), None);
-    e.halt_algo_for_breach("a1", "OTR breach", now());
+    e.halt_algo_for_breach(&AlgoId::new("a1"), "OTR breach", now());
     assert!(matches!(
         e.check_order_reducing(&req("a1"), now()),
         Err(RiskRefusal::AlgoHalted { .. })
@@ -105,7 +106,7 @@ fn an_order_to_trade_halt_refuses_closing_orders() {
 #[test]
 fn an_order_to_trade_halt_still_refuses_closing_orders_once_the_loss_is_over_the_limit() {
     let mut e = engine(Some(100), Some(1_000));
-    e.halt_algo_for_breach("a1", "OTR breach", now());
+    e.halt_algo_for_breach(&AlgoId::new("a1"), "OTR breach", now());
     e.record_pnl("a1", Decimal::from(-150), now());
     let later = now() + Duration::hours(1);
     assert!(matches!(
@@ -124,7 +125,7 @@ fn a_restore_never_turns_a_stricter_halt_into_a_loss_halt() {
     assert_eq!(snap.algo_halt_causes["a1"], HaltCause::DailyLoss);
 
     let mut e = engine(Some(50), Some(100));
-    e.halt_algo_for_breach("a1", "OTR breach", now());
+    e.halt_algo_for_breach(&AlgoId::new("a1"), "OTR breach", now());
     e.restore_restrictive(&snap, RestoreScope::Full).unwrap();
     assert_eq!(e.algo_halt_cause("a1"), Some(HaltCause::LimitBreach));
     assert_eq!(e.global_halt_cause(), Some(HaltCause::DailyLoss));
@@ -208,7 +209,7 @@ fn the_cooldown_never_lifts_an_operator_halt() {
     };
     let mut e = RiskEngine::new(RiskLimits::default(), otr);
     support::register(&mut e, "a1");
-    e.halt_algo("a1", "operator", now());
+    e.halt_algo(&AlgoId::new("a1"), "operator", now());
     assert!(matches!(
         e.check_order(&req("a1"), now() + Duration::seconds(60)),
         Err(RiskRefusal::AlgoHalted { .. })

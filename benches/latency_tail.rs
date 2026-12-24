@@ -5,6 +5,7 @@
 //! exceeds the 15 us SLA budget, unless `TANTRA_LATENCY_TAIL_ENFORCE=0`
 //! (noisy shared CI hosts may set it to 0 and treat the output as
 //! informational). Default is to enforce.
+use tantra_core::AlgoId;
 
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -36,7 +37,11 @@ fn main() -> ExitCode {
         ..Default::default()
     };
     let mut engine = RiskEngine::new(RiskLimits::default(), otr);
-    let _ = engine.register_algo_by(&OperatorId::service("bench"), "bench-algo", Utc::now());
+    let _ = engine.register_algo_by(
+        &OperatorId::service("bench"),
+        &AlgoId::new("bench-algo"),
+        Utc::now(),
+    );
     let instrument = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
     let qty = Quantity::from_u64(10);
     let mut now = Utc::now();

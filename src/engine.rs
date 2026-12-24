@@ -9,8 +9,8 @@ use rust_decimal::prelude::ToPrimitive;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use tantra_core::{
-    Decision, Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, PositionSizingRequest,
-    Price, PriceBand, Quantity, RiskBudget, TraceContext,
+    AlgoId, Decision, Exchange, FillReport, InstrumentId, OrderRequest, OrderSide,
+    PositionSizingRequest, Price, PriceBand, Quantity, RiskBudget, TraceContext,
 };
 
 use tantra_core::OptionsCapitalCheck;
@@ -39,10 +39,12 @@ pub struct RiskEngine {
     pub(crate) global_state: GlobalState,
     /// Market-wide index circuit breaker status (10%, 15%, 20%)
     pub(crate) market_circuit: Option<MarketCircuitHalt>,
-    /// Per-algo ID operational states
-    pub(crate) algo_states: HashMap<String, AlgoState>,
+    /// Per-algo ID operational states, keyed on the typed [`AlgoId`] (gap 0012
+    /// item 3). Interning (item 4) is not done: the key hashes and compares
+    /// exactly like the `String` it replaced.
+    pub(crate) algo_states: HashMap<AlgoId, AlgoState>,
     /// Per-algo OTR trackers
-    pub(crate) algo_trackers: HashMap<String, OtrTracker>,
+    pub(crate) algo_trackers: HashMap<AlgoId, OtrTracker>,
     /// Per-scrip OTR trackers
     pub(crate) scrip_trackers: HashMap<InstrumentId, OtrTracker>,
     /// Scrips halted by a per-scrip OTR breach (halt time). Only the scrip is
@@ -58,9 +60,9 @@ pub struct RiskEngine {
     /// The liftable refusal parked by the current deferring check.
     deferred: Option<DeferredRefusal>,
     /// Cumulative daily notional turnover in INR per algo
-    pub(crate) cumulative_turnover: HashMap<String, Decimal>,
+    pub(crate) cumulative_turnover: HashMap<AlgoId, Decimal>,
     /// Cumulative daily realized PnL in INR per algo
-    pub(crate) cumulative_pnl: HashMap<String, Decimal>,
+    pub(crate) cumulative_pnl: HashMap<AlgoId, Decimal>,
     /// OTR regulatory configuration
     otr_config: OtrConfig,
     /// Hard risk limits
@@ -74,11 +76,11 @@ pub struct RiskEngine {
     /// Trading day (IST) the day-scoped counters belong to; `None` until first roll.
     pub(crate) session_day: Option<NaiveDate>,
     /// Per-algo realized daily loss (positive INR); cleared on session roll.
-    pub(crate) daily_loss_by_algo: HashMap<String, Decimal>,
+    pub(crate) daily_loss_by_algo: HashMap<AlgoId, Decimal>,
     /// Cause of the current global halt, if halted.
     pub(crate) global_halt_cause: Option<HaltCause>,
     /// Cause of each current per-algo halt.
-    pub(crate) algo_halt_causes: HashMap<String, HaltCause>,
+    pub(crate) algo_halt_causes: HashMap<AlgoId, HaltCause>,
     /// True when the global state was `ReduceOnly` (an operator setting) at the
     /// moment a limit breach halted trading. Lifting that limit halt returns to
     /// `ReduceOnly` instead of `Active`, so a new day never relaxes the operator.
@@ -381,7 +383,7 @@ impl RiskEngine {
     /// Halt an individual algorithm by ID (SEBI circular compliance).
     pub fn halt_algo(
         &mut self,
-        algo_id: &str,
+        algo_id: &AlgoId,
         reason: impl Into<String>,
         timestamp: DateTime<Utc>,
     ) {
@@ -390,7 +392,7 @@ impl RiskEngine {
 
     fn halt_algo_with(
         &mut self,
-        algo_id: &str,
+        algo_id: &AlgoId,
         reason: String,
         timestamp: DateTime<Utc>,
         cause: HaltCause,
@@ -415,13 +417,13 @@ impl RiskEngine {
             .then(|| Self::algo_label(self.algo_states.get(algo_id)));
         let r = self.observer.is_some().then(|| reason.clone());
         self.algo_states.insert(
-            algo_id.to_string(),
+            algo_id.clone(),
             AlgoState::Halted {
                 reason,
                 halted_at: timestamp,
             },
         );
-        self.algo_halt_causes.insert(algo_id.to_string(), cause);
+        self.algo_halt_causes.insert(algo_id.clone(), cause);
         if let (Some(from), Some(r)) = (from, r) {
             let to = format!("Halted {{ reason: {r:?} }}");
             self.emit_system(
@@ -438,7 +440,7 @@ impl RiskEngine {
     /// Halt an algo because a limit was breached (auto-resumed at rollover).
     pub fn halt_algo_for_breach(
         &mut self,
-        algo_id: &str,
+        algo_id: &AlgoId,
         reason: impl Into<String>,
         timestamp: DateTime<Utc>,
     ) {
@@ -451,7 +453,7 @@ impl RiskEngine {
     fn resume_algo(&mut self, algo_id: &str) {
         tracing::info!("Resumed algo '{}'", algo_id);
         self.algo_states
-            .insert(algo_id.to_string(), AlgoState::Active);
+            .insert(AlgoId::new(algo_id), AlgoState::Active);
         self.algo_halt_causes.remove(algo_id);
     }
 
@@ -469,7 +471,7 @@ impl RiskEngine {
             .algo_halt_causes
             .iter()
             .filter(|(_, c)| c.is_limit())
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k.as_str().to_string())
             .collect();
         for id in ids {
             self.resume_algo(&id);
@@ -929,7 +931,7 @@ impl RiskEngine {
             .algo_halt_causes
             .iter()
             .filter(|(_, c)| c.is_limit())
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k.as_str().to_string())
             .collect();
         ids.sort();
         for id in ids {
@@ -980,11 +982,11 @@ impl RiskEngine {
     pub fn register_algo_by(
         &mut self,
         operator: &crate::audit::OperatorId,
-        algo_id: &str,
+        algo_id: &AlgoId,
         now: DateTime<Utc>,
     ) -> crate::audit::StateChange {
-        self.registry_change(operator, algo_id, now, "register_algo", |r| {
-            r.register(algo_id)
+        self.registry_change(operator, algo_id.as_str(), now, "register_algo", |r| {
+            r.register(algo_id.clone())
         })
     }
 
@@ -1099,7 +1101,7 @@ impl RiskEngine {
         let turnover = fill.price.value().saturating_mul(fill.quantity.value());
         let total = self
             .cumulative_turnover
-            .entry(fill.algo_id.as_str().to_string())
+            .entry(fill.algo_id.clone())
             .or_insert(Decimal::ZERO);
         *total = total.saturating_add(turnover);
     }
@@ -1137,7 +1139,7 @@ impl RiskEngine {
             tracing::warn!(max, "algo tracker cap reached; dropping record");
             return None;
         }
-        Some(self.algo_trackers.entry(algo_id.to_string()).or_default())
+        Some(self.algo_trackers.entry(AlgoId::new(algo_id)).or_default())
     }
 
     /// Scrip counterpart of [`Self::capped_algo_tracker`].
@@ -1240,7 +1242,7 @@ impl RiskEngine {
         self.roll_to(now);
         let total = self
             .cumulative_pnl
-            .entry(algo_id.to_string())
+            .entry(AlgoId::new(algo_id))
             .or_insert(Decimal::ZERO);
         *total = total.saturating_add(pnl);
         if pnl < Decimal::ZERO {
@@ -1248,7 +1250,7 @@ impl RiskEngine {
             self.daily_loss = self.daily_loss.saturating_add(loss);
             let by_algo = self
                 .daily_loss_by_algo
-                .entry(algo_id.to_string())
+                .entry(AlgoId::new(algo_id))
                 .or_insert(Decimal::ZERO);
             *by_algo = by_algo.saturating_add(loss);
         }
@@ -1266,7 +1268,7 @@ impl RiskEngine {
             if *loss > Decimal::ZERO {
                 let e = self
                     .daily_loss_by_algo
-                    .entry(algo.clone())
+                    .entry(AlgoId::new(algo.as_str()))
                     .or_insert(Decimal::ZERO);
                 *e = (*e).max(*loss);
             }
@@ -2150,7 +2152,7 @@ impl RiskEngine {
         }
         if algo_verdict.breached {
             self.halt_algo_for_breach(
-                algo_id,
+                &AlgoId::new(algo_id),
                 format!("Automatic circuit breaker: 1-min OTR breached (ratio: {window_otr})"),
                 now,
             );
@@ -2223,7 +2225,7 @@ impl RiskEngine {
             None => {
                 let mut t = OtrTracker::new();
                 record(&mut t);
-                self.algo_trackers.insert(algo_id.to_string(), t);
+                self.algo_trackers.insert(AlgoId::new(algo_id), t);
             }
         }
         match self.scrip_trackers.get_mut(instrument) {
@@ -2266,7 +2268,7 @@ impl RiskEngine {
             .is_some_and(AlgoState::is_halted)
         {
             self.halt_algo_with(
-                algo_id,
+                &AlgoId::new(algo_id),
                 format!("Algo daily loss limit breached: {loss} INR >= {limit} INR limit"),
                 now,
                 HaltCause::DailyLoss,
@@ -2663,7 +2665,7 @@ impl crate::audit::RiskControl for RiskEngine {
     fn register_algo_by(
         &mut self,
         operator: &crate::audit::OperatorId,
-        algo_id: &str,
+        algo_id: &AlgoId,
         now: DateTime<Utc>,
     ) -> crate::audit::StateChange {
         RiskEngine::register_algo_by(self, operator, algo_id, now)

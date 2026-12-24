@@ -7,7 +7,7 @@ pub fn op() -> OperatorId {
 }
 
 pub fn register(e: &mut RiskEngine, algo_id: &str) {
-    let _ = e.register_algo_by(&op(), algo_id, Utc::now());
+    let _ = e.register_algo_by(&op(), &tantra_core::AlgoId::new(algo_id), Utc::now());
 }
 
 /// Seeds engine state that has no public operation: snapshot, edit, restore (Full).

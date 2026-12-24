@@ -1,3 +1,4 @@
+use tantra_core::AlgoId;
 mod support;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
@@ -70,8 +71,8 @@ fn global_breach_is_limit_halt_resumed_by_rollover_operator_survives() {
 #[test]
 fn resume_limit_halts_keeps_operator_algo_halts() {
     let mut e = engine(None, None);
-    e.halt_algo("a1", "manual", now());
-    e.halt_algo_for_breach("a2", "breach", now());
+    e.halt_algo(&AlgoId::new("a1"), "manual", now());
+    e.halt_algo_for_breach(&AlgoId::new("a2"), "breach", now());
     let _ = e.resume_limit_halts_by(&support::op(), now());
     assert!(e.algo_state("a1").unwrap().is_halted());
     assert!(!e.algo_state("a2").unwrap().is_halted());

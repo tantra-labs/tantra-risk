@@ -1,3 +1,4 @@
+use tantra_core::AlgoId;
 mod support;
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -18,7 +19,7 @@ fn engine() -> RiskEngine {
 fn json_round_trip() {
     let mut e = engine();
     e.halt_global("kill", ts(1));
-    e.halt_algo("a1", "otr", ts(2));
+    e.halt_algo(&AlgoId::new("a1"), "otr", ts(2));
     support::register(&mut e, "a2");
     let _ = e.suspend_algo_by(&support::op(), "a2", "x", ts(1));
     support::seed(&mut e, ts(3), |s| {
@@ -65,7 +66,7 @@ fn merge_never_relaxes() {
 #[test]
 fn algo_halt_and_suspension_carried_in_halts_only() {
     let mut e = engine();
-    e.halt_algo("a1", "otr", ts(1));
+    e.halt_algo(&AlgoId::new("a1"), "otr", ts(1));
     support::register(&mut e, "a2");
     let _ = e.suspend_algo_by(&support::op(), "a2", "sebi", ts(1));
     let snap = e.snapshot(ts(2));

@@ -164,7 +164,7 @@ fn registry_errors_are_typed() {
         r.is_registered_and_active("ghost-1"),
         Err(AlgoRegistryError::NotRegistered("ghost-1".to_string()))
     );
-    r.register("algo-1");
+    r.register(AlgoId::new("algo-1"));
     r.suspend("algo-1", "query");
     match r.is_registered_and_active("algo-1") {
         Err(AlgoRegistryError::Suspended { algo_id, reason }) => {
@@ -202,4 +202,28 @@ proptest! {
             other => prop_assert!(false, "unexpected {:?}", other),
         }
     }
+}
+
+#[test]
+fn typed_registration_is_found_by_str_lookup() {
+    let mut e = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
+    let typed = AlgoId::parse("typed-algo").expect("valid algo id");
+    let _ = e.register_algo_by(&tantra_risk::OperatorId::service("t"), &typed, now());
+    assert!(e.is_algo_registered("typed-algo"));
+    assert!(!e.is_algo_registered("other"));
+    assert_eq!(e.algo_registry().registered_ids(), vec!["typed-algo"]);
+}
+
+#[test]
+fn snapshot_round_trip_keeps_algo_state_under_same_id() {
+    let mut src = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
+    let typed = AlgoId::new("legacy");
+    let _ = src.register_algo_by(&tantra_risk::OperatorId::service("t"), &typed, now());
+    src.halt_algo(&typed, "stop", now());
+    let snap = src.snapshot(now());
+    let mut dst = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
+    dst.restore_restrictive(&snap, tantra_risk::RestoreScope::Full)
+        .expect("restore");
+    assert!(dst.algo_state("legacy").is_some_and(|s| s.is_halted()));
+    assert!(dst.is_algo_registered("legacy"));
 }
