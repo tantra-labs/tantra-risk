@@ -52,6 +52,37 @@ fn trading_day_uses_ist() {
     assert_eq!(RiskEngine::trading_day(b), day(5));
 }
 
+/// Shared vectors owned by `tantra-core` (gap 0007): `trading_day` is the IST day of the
+/// instant, the same in Rust and Python.
+#[test]
+fn trading_day_matches_core_golden_vectors() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        label: String,
+        instant: DateTime<Utc>,
+        ist_date: NaiveDate,
+    }
+    #[derive(serde::Deserialize)]
+    struct Golden {
+        cases: Vec<Case>,
+    }
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tantra-core/tests/golden/ist_trading_day.json"
+    );
+    let text = std::fs::read_to_string(path).expect("tantra-core golden vectors");
+    let g: Golden = serde_json::from_str(&text).unwrap();
+    assert!(!g.cases.is_empty());
+    for c in g.cases {
+        assert_eq!(
+            RiskEngine::trading_day(c.instant),
+            c.ist_date,
+            "{}",
+            c.label
+        );
+    }
+}
+
 #[test]
 fn otr_tracker_reset_equals_new() {
     let mut t = OtrTracker::new();
