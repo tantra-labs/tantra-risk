@@ -3,7 +3,7 @@ name = "tantra-risk"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-license = "AGPL-3.0"
+license = "AGPL-3.0-or-later"
 description = "Deterministic synchronous risk gate: SEBI OTR circuit breaker, price bands, and kill-switch"
 
 [dependencies]

@@ -18,6 +18,7 @@ as gaps. Every gap below was verified against `src/` on the filing date (2026-11
 | # | Title | Severity | Status | Plan |
 |---|-------|----------|--------|------|
 | [0015](0015-latency-sla-ci-gate.md) | Latency SLA and allocation claim not verified in CI | Medium | open | [0003](../plans/0003-design-review-2026-11.md) |
+| [0019](0019-data-driven-risk-policy-and-limits-validation.md) | Data-driven `RiskPolicy` and `RiskLimits::validate` | Medium | open (2026-12-26) | root [0027](../../../docs/plans/0027-backlog-burn-down.md) §4 |
 
 ## Closed Gaps
 

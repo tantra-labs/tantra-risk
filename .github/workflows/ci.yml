@@ -8,22 +8,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
+  ci:
+    uses: tantra-labs/tantra-labs/.github/workflows/rust-repo-ci.yml@main
+    with:
+      repo: tantra-risk
+      msrv: true
+
+  feature-matrix:
+    name: tantra-risk (wasm32 & no-default-features)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout superproject + siblings over HTTPS
+        uses: actions/checkout@v4
         with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          repository: tantra-labs/tantra-labs
+          submodules: recursive
+          fetch-depth: 1
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --profile prod -- -D warnings
-      - run: cargo test --profile prod
+        with:
+          workspaces: tantra-risk
       - name: wasm32 check (no prometheus-metrics, gap 0015)
-        run: cargo check --target wasm32-unknown-unknown --lib --no-default-features --profile prod
+        working-directory: tantra-risk
+        run: cargo check --target wasm32-unknown-unknown --lib --no-default-features --locked --profile prod
       - name: no-default-features check
-        run: cargo check --no-default-features --all-targets --profile prod
+        working-directory: tantra-risk
+        run: cargo check --no-default-features --all-targets --locked --profile prod
 
   bench:
     runs-on: ubuntu-latest
@@ -31,9 +42,17 @@ jobs:
       # Shared hosts are noisy; latency_tail is informational in CI (gap 0015).
       TANTRA_LATENCY_TAIL_ENFORCE: "0"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout superproject + siblings over HTTPS
+        uses: actions/checkout@v4
+        with:
+          repository: tantra-labs/tantra-labs
+          submodules: recursive
+          fetch-depth: 1
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tantra-risk
       - run: cargo install critcmp --locked
       - name: Restore main baseline
         id: baseline
@@ -43,19 +62,23 @@ jobs:
           key: criterion-main-${{ runner.os }}-${{ github.run_id }}
           restore-keys: criterion-main-${{ runner.os }}-
       - name: Bench (save PR baseline)
-        run: cargo bench --profile prod -- --save-baseline pr
+        working-directory: tantra-risk
+        run: cargo bench --locked --profile prod -- --save-baseline pr
       - name: p99.99 tail latency (informational)
-        run: cargo bench -p tantra-risk --profile prod --bench latency_tail
+        working-directory: tantra-risk
+        run: cargo bench -p tantra-risk --locked --profile prod --bench latency_tail
       - name: Compare against main (10% regression gate)
         if: steps.baseline.outputs.cache-matched-key != ''
+        working-directory: tantra-risk
         run: critcmp main pr --threshold 10
       - name: First run, no main baseline yet
         if: steps.baseline.outputs.cache-matched-key == ''
         run: echo "No cached main baseline; saving only."
       - name: Save baseline on main
         if: github.ref == 'refs/heads/main'
+        working-directory: tantra-risk
         run: |
-          cargo bench --profile prod -- --save-baseline main
+          cargo bench --locked --profile prod -- --save-baseline main
       - name: Persist main baseline
         if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
