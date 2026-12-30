@@ -82,6 +82,10 @@ pub struct RiskEngine {
     pub(crate) mcp_halt: Option<String>,
     /// Timestamps of recently approved orders for rate limiting
     pub(crate) order_history: VecDeque<DateTime<Utc>>,
+    /// Per-account approved-order timestamps (per-account rate window); cleared on roll.
+    pub(crate) order_history_by_account: HashMap<AccountId, VecDeque<DateTime<Utc>>>,
+    /// Per-account realized daily loss (positive INR); cleared on session roll.
+    pub(crate) daily_loss_by_account: HashMap<AccountId, Decimal>,
     /// Cumulative daily realized loss (positive number representing loss in INR)
     pub(crate) daily_loss: Decimal,
     /// Trading day (IST) the day-scoped counters belong to; `None` until first roll.
@@ -232,6 +236,8 @@ impl Default for RiskEngine {
             account_halts: HashMap::new(),
             mcp_halt: None,
             order_history: VecDeque::new(),
+            order_history_by_account: HashMap::new(),
+            daily_loss_by_account: HashMap::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
             daily_loss_by_algo: HashMap::new(),
@@ -268,6 +274,8 @@ impl RiskEngine {
             account_halts: HashMap::new(),
             mcp_halt: None,
             order_history: VecDeque::new(),
+            order_history_by_account: HashMap::new(),
+            daily_loss_by_account: HashMap::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
             daily_loss_by_algo: HashMap::new(),
@@ -1279,6 +1287,8 @@ impl RiskEngine {
     fn roll_to_day(&mut self, day: NaiveDate, audit_at: Option<DateTime<Utc>>) {
         self.daily_loss = Decimal::ZERO;
         self.daily_loss_by_algo.clear();
+        self.daily_loss_by_account.clear();
+        self.order_history_by_account.clear();
         match audit_at {
             Some(at) if self.observer.is_some() => {
                 let system = crate::audit::OperatorId::system("system:day_rollover");
@@ -1322,6 +1332,80 @@ impl RiskEngine {
                 .or_insert(Decimal::ZERO);
             *by_algo = by_algo.saturating_add(loss);
         }
+    }
+
+    /// Maximum distinct accounts tracked per per-account map (shares the algo cap).
+    pub(crate) fn max_tracked_accounts(&self) -> usize {
+        self.limits
+            .max_tracked_algos
+            .unwrap_or(crate::limits::DEFAULT_MAX_TRACKED_ALGOS) as usize
+    }
+
+    /// [`Self::record_pnl`] plus per-account loss accumulation (losses only).
+    ///
+    /// The global and per-algo accounting is identical to `record_pnl`. A loss for a new
+    /// account is dropped (with a warning) once the account map holds the tracked cap;
+    /// the global and algo counters still take it.
+    pub fn record_account_pnl(
+        &mut self,
+        account: &AccountId,
+        algo_id: &str,
+        pnl: Decimal,
+        now: DateTime<Utc>,
+    ) {
+        self.record_pnl(algo_id, pnl, now);
+        if pnl >= Decimal::ZERO {
+            return;
+        }
+        let max = self.max_tracked_accounts();
+        if !self.daily_loss_by_account.contains_key(account)
+            && self.daily_loss_by_account.len() >= max
+        {
+            tracing::warn!(max, "account loss cap reached; dropping account record");
+            return;
+        }
+        let e = self
+            .daily_loss_by_account
+            .entry(account.clone())
+            .or_insert(Decimal::ZERO);
+        *e = e.saturating_add(-pnl);
+    }
+
+    /// Raise per-account daily loss to persisted values (boot); max-merge, never relaxes.
+    ///
+    /// Rolls to `now` first; ignores zero/negative values and new accounts beyond the cap.
+    pub fn restore_account_daily_loss(
+        &mut self,
+        losses: &BTreeMap<String, Decimal>,
+        now: DateTime<Utc>,
+    ) {
+        self.roll_to(now);
+        let max = self.max_tracked_accounts();
+        for (account, loss) in losses {
+            if *loss <= Decimal::ZERO {
+                continue;
+            }
+            let id = AccountId::new(account.as_str());
+            if !self.daily_loss_by_account.contains_key(&id)
+                && self.daily_loss_by_account.len() >= max
+            {
+                tracing::warn!(max, "account loss cap reached; dropping restored account");
+                continue;
+            }
+            let e = self
+                .daily_loss_by_account
+                .entry(id)
+                .or_insert(Decimal::ZERO);
+            *e = (*e).max(*loss);
+        }
+    }
+
+    /// Realized daily loss (positive INR) booked for `account` today.
+    pub fn daily_loss_for_account(&self, account: &AccountId) -> Decimal {
+        self.daily_loss_by_account
+            .get(account)
+            .copied()
+            .unwrap_or(Decimal::ZERO)
     }
 
     /// Raise the daily loss counters to previously persisted values (boot).
@@ -2470,6 +2554,9 @@ impl RiskEngine {
         // 8. Order Rate Limit Check (read-only here; recorded on approval below)
         self.check_order_rate(now)?;
 
+        // 8.5. Per-account daily loss and order rate (pure; global rules keep precedence).
+        self.check_account_rules(algo_id, extras.client_id, op, now)?;
+
         // 3-3.5. Algo and per-scrip OTR (prospective: includes this order, records nothing).
         self.check_otr(algo_id, instrument, now, emit_metrics)?;
 
@@ -2478,6 +2565,85 @@ impl RiskEngine {
         if self.limits.order_rate_limit.is_some() {
             // Only tracked when a rate limit exists, so the deque stays empty otherwise.
             self.order_history.push_back(now);
+        }
+        if let (Some(_), Some(acc)) = (self.limits.order_rate_limit_per_account, extras.client_id) {
+            self.order_history_by_account
+                .entry(AccountId::new(acc))
+                .or_default()
+                .push_back(now);
+        }
+        Ok(())
+    }
+
+    /// Step 8.5: per-account daily loss (reducing orders exempt, like the global rule) and
+    /// per-account order-rate window. Reads and evicts only; the timestamp is recorded
+    /// on approval. Orders without a `client_id` skip both rules. A new account beyond
+    /// the tracked cap is refused (fail closed) when a per-account rate limit is set.
+    fn check_account_rules(
+        &mut self,
+        algo_id: &str,
+        client_id: Option<&str>,
+        op: GateOp,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        let Some(acc) = client_id else {
+            return Ok(());
+        };
+        let id = AccountId::new(acc);
+        if let Some(limit) = self.limits.max_daily_loss_per_account {
+            if !matches!(op, GateOp::PlaceReducing) {
+                let max = self.max_tracked_accounts();
+                if !self.daily_loss_by_account.contains_key(&id)
+                    && self.daily_loss_by_account.len() >= max
+                {
+                    let r = RiskRefusal::CapacityExceeded {
+                        resource: "accounts".to_string(),
+                        limit: max as u64,
+                    };
+                    return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
+                }
+                let loss = self.daily_loss_for_account(&id);
+                if loss >= limit {
+                    let r = RiskRefusal::AccountDailyLossExceeded {
+                        account: acc.to_string(),
+                        loss,
+                        limit,
+                    };
+                    return Err(
+                        self.refuse_liftable(r, RefCtx::new(Some(algo_id), None, Some(now)))
+                    );
+                }
+            }
+        }
+        if let Some(rate) = self.limits.order_rate_limit_per_account {
+            let cutoff = now - chrono::Duration::milliseconds(rate.window_ms as i64);
+            let max = self.max_tracked_accounts();
+            let count = match self.order_history_by_account.get_mut(&id) {
+                Some(q) => {
+                    while q.front().is_some_and(|t| *t < cutoff) {
+                        q.pop_front();
+                    }
+                    q.len()
+                }
+                None => 0,
+            };
+            if count == 0 {
+                self.order_history_by_account.remove(&id);
+                if self.order_history_by_account.len() >= max {
+                    let r = RiskRefusal::CapacityExceeded {
+                        resource: "accounts".to_string(),
+                        limit: max as u64,
+                    };
+                    return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
+                }
+            }
+            if count >= rate.max_orders as usize {
+                let r = RiskRefusal::AccountOrderRateExceeded {
+                    account: acc.to_string(),
+                    limit: rate.max_orders,
+                };
+                return Err(self.refuse(r, RefCtx::new(Some(algo_id), None, Some(now))));
+            }
         }
         Ok(())
     }

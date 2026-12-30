@@ -192,6 +192,17 @@ pub struct RiskLimits {
     /// (applied by `check_order_with_context`). `None` = no participation rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_adv_participation: Option<Decimal>,
+
+    /// Daily realized loss cap (INR, `> 0`) per account (`OrderRequest::client_id`),
+    /// additive to the global and per-algo caps. A breach refuses that account's
+    /// non-reducing placements only. `None` = no per-account loss rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_daily_loss_per_account: Option<Decimal>,
+
+    /// Order-rate limit applied per account (`OrderRequest::client_id`), additive to
+    /// the global [`Self::order_rate_limit`]. `None` = no per-account rate rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_rate_limit_per_account: Option<OrderRateLimit>,
 }
 
 impl RiskLimits {
@@ -208,6 +219,16 @@ impl RiskLimits {
         }
         if let Some(l) = self.max_daily_loss_per_algo {
             if l <= Decimal::ZERO {
+                return false;
+            }
+        }
+        if let Some(l) = self.max_daily_loss_per_account {
+            if l <= Decimal::ZERO {
+                return false;
+            }
+        }
+        if let Some(rate) = self.order_rate_limit_per_account {
+            if rate.max_orders == 0 || rate.window_ms == 0 {
                 return false;
             }
         }

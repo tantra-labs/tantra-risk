@@ -331,6 +331,24 @@ pub enum RiskRefusal {
         reason: String,
     },
 
+    /// The order's account reached its daily loss cap (reducing orders are exempt).
+    AccountDailyLossExceeded {
+        /// Account id
+        account: String,
+        /// The account's realized daily loss (INR)
+        loss: Decimal,
+        /// The per-account cap (INR)
+        limit: Decimal,
+    },
+
+    /// The order's account exceeded its order-rate window.
+    AccountOrderRateExceeded {
+        /// Account id
+        account: String,
+        /// Maximum orders allowed in the window
+        limit: u32,
+    },
+
     /// The MCP tool surface is under a kill switch.
     McpHalted {
         /// Reason for the halt
@@ -653,6 +671,18 @@ impl fmt::Display for RiskRefusal {
             Self::AccountHalted { account, reason } => {
                 write!(f, "Account '{account}' is halted: {reason}")
             }
+            Self::AccountDailyLossExceeded {
+                account,
+                loss,
+                limit,
+            } => write!(
+                f,
+                "Account '{account}' daily loss {loss} INR >= {limit} INR limit"
+            ),
+            Self::AccountOrderRateExceeded { account, limit } => write!(
+                f,
+                "Account '{account}' order rate exceeded: limit {limit} per window"
+            ),
             Self::McpHalted { reason } => write!(f, "MCP surface is halted: {reason}"),
             Self::InvalidOrder { error } => write!(f, "Invalid order: {error}"),
             Self::AmbiguousExchange { symbol } => write!(
@@ -722,6 +752,8 @@ impl RiskRefusal {
             Self::AdvParticipationExceeded { .. } => "adv_participation",
             Self::RestrictedScrip { .. } => "restricted_scrip",
             Self::AccountHalted { .. } => "account_halted",
+            Self::AccountDailyLossExceeded { .. } => "account_daily_loss",
+            Self::AccountOrderRateExceeded { .. } => "account_order_rate",
             Self::McpHalted { .. } => "mcp_halted",
             Self::InvalidOrder { .. } => "invalid_order",
             Self::AmbiguousExchange { .. } => "ambiguous_exchange",

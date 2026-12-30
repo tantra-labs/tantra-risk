@@ -10,8 +10,8 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use tantra_core::AlgoId;
 use tantra_core::InstrumentId;
+use tantra_core::{AccountId, AlgoId};
 
 /// Oldest snapshot version restore still accepts (no scrip halts).
 pub const RISK_SNAPSHOT_MIN_VERSION: u32 = 1;
@@ -52,6 +52,9 @@ pub struct RiskSnapshot {
     /// Realised daily loss per algo.
     #[serde(default)]
     pub daily_loss_by_algo: BTreeMap<String, Decimal>,
+    /// Realised daily loss per account (`client_id`).
+    #[serde(default)]
+    pub daily_loss_by_account: BTreeMap<String, Decimal>,
     /// Trading day the day-scoped counters belong to.
     #[serde(default)]
     pub session_day: Option<chrono::NaiveDate>,
@@ -219,6 +222,11 @@ impl RiskEngine {
                 .iter()
                 .map(|(k, v)| (k.as_str().to_string(), *v))
                 .collect(),
+            daily_loss_by_account: self
+                .daily_loss_by_account
+                .iter()
+                .map(|(k, v)| (k.as_str().to_string(), *v))
+                .collect(),
             session_day: self.session_day,
             global_halt_cause: self.global_halt_cause,
             algo_halt_causes: self
@@ -266,7 +274,7 @@ impl RiskEngine {
         // Operator kill switches persist across days and are never relaxed by restore.
         for (id, reason) in &snapshot.account_halts {
             self.account_halts
-                .entry(tantra_core::AccountId::new(id.as_str()))
+                .entry(AccountId::new(id.as_str()))
                 .or_insert_with(|| reason.clone());
         }
         if self.mcp_halt.is_none() {
@@ -333,6 +341,17 @@ impl RiskEngine {
                     .daily_loss_by_algo
                     .entry(AlgoId::new(k.as_str()))
                     .or_insert(*v);
+                *e = (*e).max(*v);
+            }
+            let max = self.max_tracked_accounts();
+            for (k, v) in &snapshot.daily_loss_by_account {
+                let id = AccountId::new(k.as_str());
+                if !self.daily_loss_by_account.contains_key(&id)
+                    && self.daily_loss_by_account.len() >= max
+                {
+                    continue;
+                }
+                let e = self.daily_loss_by_account.entry(id).or_insert(*v);
                 *e = (*e).max(*v);
             }
             if self.session_day.is_none() {
