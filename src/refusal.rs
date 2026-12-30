@@ -287,6 +287,56 @@ pub enum RiskRefusal {
         tick_size: Decimal,
     },
 
+    /// Required margin exceeds available cash plus post-haircut collateral.
+    InsufficientMargin {
+        /// Margin the order requires
+        required: Money,
+        /// Cash plus pledged collateral available
+        available: Money,
+    },
+
+    /// Cash share of the margin cover is below the minimum cash ratio (SEBI 50:50).
+    CashCollateralRatioBreached {
+        /// Cash the ratio requires (`min_cash_ratio * required`)
+        required_cash: Money,
+        /// Cash actually available
+        available_cash: Money,
+        /// Configured minimum cash ratio
+        min_cash_ratio: Decimal,
+    },
+
+    /// Order quantity exceeds the configured fraction of 20-day ADV.
+    AdvParticipationExceeded {
+        /// Instrument being traded
+        instrument: InstrumentId,
+        /// Order quantity
+        quantity: Quantity,
+        /// 20-day average daily volume
+        adv20: Quantity,
+        /// Configured maximum fraction of ADV
+        max_fraction: Decimal,
+    },
+
+    /// The instrument is on the restricted list; new placements are refused.
+    RestrictedScrip {
+        /// Restricted instrument
+        instrument: InstrumentId,
+    },
+
+    /// The order's account is under an account kill switch.
+    AccountHalted {
+        /// Halted account id
+        account: String,
+        /// Reason for the halt
+        reason: String,
+    },
+
+    /// The MCP tool surface is under a kill switch.
+    McpHalted {
+        /// Reason for the halt
+        reason: String,
+    },
+
     /// Order failed structural or tick validation.
     InvalidOrder {
         /// Description of failure
@@ -336,6 +386,8 @@ pub enum ReferenceField {
     TotalEquity,
     /// Sector classification for an instrument (concentration gate).
     SectorClassification,
+    /// 20-day average daily volume for the ADV participation rule.
+    Adv20,
 }
 
 impl fmt::Display for RiskRefusal {
@@ -563,6 +615,45 @@ impl fmt::Display for RiskRefusal {
                 f,
                 "Price {price} for {instrument} is not a multiple of tick size {tick_size}"
             ),
+            Self::InsufficientMargin {
+                required,
+                available,
+            } => write!(
+                f,
+                "Insufficient margin: required {} {} exceeds available {} {}",
+                required.amount(),
+                required.currency(),
+                available.amount(),
+                available.currency()
+            ),
+            Self::CashCollateralRatioBreached {
+                required_cash,
+                available_cash,
+                min_cash_ratio,
+            } => write!(
+                f,
+                "Cash:collateral ratio breached: cash {} {} below required {} {} (min cash ratio {min_cash_ratio})",
+                available_cash.amount(),
+                available_cash.currency(),
+                required_cash.amount(),
+                required_cash.currency()
+            ),
+            Self::AdvParticipationExceeded {
+                instrument,
+                quantity,
+                adv20,
+                max_fraction,
+            } => write!(
+                f,
+                "ADV participation exceeded for {instrument}: quantity {quantity} vs 20-day ADV {adv20} (max fraction {max_fraction})"
+            ),
+            Self::RestrictedScrip { instrument } => {
+                write!(f, "Instrument {instrument} is restricted")
+            }
+            Self::AccountHalted { account, reason } => {
+                write!(f, "Account '{account}' is halted: {reason}")
+            }
+            Self::McpHalted { reason } => write!(f, "MCP surface is halted: {reason}"),
             Self::InvalidOrder { error } => write!(f, "Invalid order: {error}"),
             Self::AmbiguousExchange { symbol } => write!(
                 f,
@@ -626,6 +717,12 @@ impl RiskRefusal {
             Self::OptionsSuitabilityRefused { .. } => "options_suitability_refused",
             Self::LotSizeViolation { .. } => "lot_size",
             Self::TickSizeViolation { .. } => "tick_size",
+            Self::InsufficientMargin { .. } => "insufficient_margin",
+            Self::CashCollateralRatioBreached { .. } => "cash_collateral_ratio",
+            Self::AdvParticipationExceeded { .. } => "adv_participation",
+            Self::RestrictedScrip { .. } => "restricted_scrip",
+            Self::AccountHalted { .. } => "account_halted",
+            Self::McpHalted { .. } => "mcp_halted",
             Self::InvalidOrder { .. } => "invalid_order",
             Self::AmbiguousExchange { .. } => "ambiguous_exchange",
             Self::MissingReferenceData { .. } => "missing_reference_data",

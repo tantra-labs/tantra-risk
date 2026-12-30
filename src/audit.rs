@@ -60,6 +60,10 @@ pub enum StateScope {
     Scrip(String),
     /// Runtime configuration change (`limits`, `freeze_limit:<instrument>`, `otr_config`).
     Config(String),
+    /// Per-account kill switch (account id).
+    Account(String),
+    /// MCP tool-surface kill switch.
+    Mcp,
 }
 
 /// Audit record of one state transition (who, when, from, to, why).
@@ -193,6 +197,21 @@ pub trait RiskControl: RiskGate {
         algo_id: &str,
         now: DateTime<Utc>,
     ) -> StateChange;
+    /// Audited kill-switch engage for a scope.
+    fn engage_kill_switch_by(
+        &mut self,
+        operator: &OperatorId,
+        scope: crate::context::KillSwitchScope,
+        reason: String,
+        now: DateTime<Utc>,
+    ) -> StateChange;
+    /// Audited kill-switch release for a scope.
+    fn release_kill_switch_by(
+        &mut self,
+        operator: &OperatorId,
+        scope: crate::context::KillSwitchScope,
+        now: DateTime<Utc>,
+    ) -> Result<StateChange, ResumeError>;
 }
 
 /// Shared observer handle type.

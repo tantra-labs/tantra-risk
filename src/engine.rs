@@ -6,11 +6,12 @@
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use tantra_core::{
-    AlgoId, Decision, Exchange, FillReport, InstrumentId, ModifyRequest, OrderRequest, OrderSide,
-    OrderType, PositionSizingRequest, Price, PriceBand, Quantity, RiskBudget, TraceContext,
+    AccountId, AlgoId, Decision, Exchange, FillReport, InstrumentId, ModifyRequest, OrderRequest,
+    OrderSide, OrderType, PositionSizingRequest, Price, PriceBand, Quantity, RiskBudget,
+    TraceContext,
 };
 
 use tantra_core::OptionsCapitalCheck;
@@ -23,6 +24,7 @@ use crate::algo_registry::AlgoIdRegistry;
 use crate::concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, evaluate_concentration,
 };
+use crate::context::{KillSwitchScope, PreTradeContext};
 use crate::limits::RiskLimits;
 use crate::modify::{RestingOrderSnapshot, TradingSpec};
 use crate::options_suitability_gate::{
@@ -72,6 +74,12 @@ pub struct RiskEngine {
     pub(crate) price_bands: HashMap<InstrumentId, PriceBand>,
     /// Per-instrument lot/tick reference data (not snapshotted, like price bands).
     trading_specs: HashMap<InstrumentId, TradingSpec>,
+    /// Restricted instruments: new placements and modifies are refused (not snapshotted).
+    restricted: HashSet<InstrumentId>,
+    /// Account kill switches (account to reason); keyed on `OrderRequest::client_id`.
+    pub(crate) account_halts: HashMap<AccountId, String>,
+    /// MCP kill switch reason, when engaged; read through [`RiskEngine::check_mcp_gate`].
+    pub(crate) mcp_halt: Option<String>,
     /// Timestamps of recently approved orders for rate limiting
     pub(crate) order_history: VecDeque<DateTime<Utc>>,
     /// Cumulative daily realized loss (positive number representing loss in INR)
@@ -97,6 +105,15 @@ pub struct RiskEngine {
 /// Fail-closed engine with default (empty) limits; not for live use. Build live
 /// engines with [`RiskEngine::new`] from validated [`RiskLimits`], or use
 /// [`RiskEngine::unconfigured`] for a placeholder that refuses every order.
+/// Per-call placement inputs beyond the core order fields.
+#[derive(Clone, Copy, Default)]
+struct Extras<'a> {
+    /// Account key (`OrderRequest::client_id`), when the order carries one.
+    client_id: Option<&'a str>,
+    /// Caller-supplied margin and liquidity context.
+    ctx: Option<&'a PreTradeContext>,
+}
+
 /// Kind of operation passing through the shared gate-state and OTR checks.
 #[derive(Debug, Clone, Copy)]
 enum GateOp {
@@ -211,6 +228,9 @@ impl Default for RiskEngine {
             limits: RiskLimits::default(),
             price_bands: HashMap::new(),
             trading_specs: HashMap::new(),
+            restricted: HashSet::new(),
+            account_halts: HashMap::new(),
+            mcp_halt: None,
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
@@ -244,6 +264,9 @@ impl RiskEngine {
             limits,
             price_bands: HashMap::new(),
             trading_specs: HashMap::new(),
+            restricted: HashSet::new(),
+            account_halts: HashMap::new(),
+            mcp_halt: None,
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
@@ -1446,6 +1469,7 @@ impl RiskEngine {
                 now,
                 None,
                 false,
+                Extras::default(),
             ),
             Decision::Hold { .. } => Ok(()),
             // Cancels are always allowed, including under global halt, reduce-only,
@@ -1492,6 +1516,7 @@ impl RiskEngine {
                 }
                 // Pure checks first; OTR is recorded only on approval (gap 0014).
                 self.check_gate_state(algo_id.as_str(), GateOp::Modify, now)?;
+                self.check_scoped(algo_id.as_str(), instrument, None, GateOp::Modify, now)?;
                 if let Err(r) = self.check_modify_reference(instrument, *new_qty, *new_price, now) {
                     return Err(self.refuse(
                         r,
@@ -1553,6 +1578,7 @@ impl RiskEngine {
             ));
         }
         self.check_gate_state(algo_id, GateOp::Modify, now)?;
+        self.check_scoped(algo_id, instrument, None, GateOp::Modify, now)?;
 
         let effective = match Self::effective_order_type(resting, req) {
             Ok(t) => t,
@@ -1630,7 +1656,302 @@ impl RiskEngine {
     ) -> Result<(), RiskRefusal> {
         // Never defer here, even if a panicking deferring check left the flag set.
         self.defer_exit = false;
-        self.check_order_attested(order, now, false)
+        self.check_order_attested(order, now, false, None)
+    }
+
+    /// [`Self::check_order`] plus caller-supplied margin and liquidity rules (gap 0022).
+    ///
+    /// Every placement rule and the context rules run as pure checks before any OTR or
+    /// rate-window commit, so a context refusal never counts toward OTR. Margin rules
+    /// (`InsufficientMargin`, `CashCollateralRatioBreached`) apply to this non-reducing
+    /// placement path only; there is no reducing variant.
+    ///
+    /// # Errors
+    /// [`RiskRefusal::InvalidOrder`] when `min_cash_ratio` is outside `[0, 1]`; otherwise
+    /// the usual gate refusals plus the context refusals.
+    pub fn check_order_with_context(
+        &mut self,
+        order: &OrderRequest,
+        ctx: &PreTradeContext,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        self.defer_exit = false;
+        self.check_order_attested(order, now, false, Some(ctx))
+    }
+
+    /// Margin sufficiency, cash ratio and ADV participation (pure; reducing orders exempt).
+    fn check_context(
+        &self,
+        instrument: &InstrumentId,
+        op: GateOp,
+        quantity: Quantity,
+        ctx: &PreTradeContext,
+    ) -> Result<(), RiskRefusal> {
+        if matches!(op, GateOp::PlaceReducing) {
+            return Ok(());
+        }
+        if let Some(m) = &ctx.margin {
+            if m.min_cash_ratio < Decimal::ZERO || m.min_cash_ratio > Decimal::ONE {
+                return Err(RiskRefusal::InvalidOrder {
+                    error: "min_cash_ratio must be within [0, 1]".to_string(),
+                });
+            }
+            let required = m.required.final_required;
+            let invalid = |e: tantra_core::CoreError| RiskRefusal::InvalidOrder {
+                error: format!("margin context: {e}"),
+            };
+            let available = m
+                .available_cash
+                .checked_add(m.pledged_collateral)
+                .map_err(invalid)?;
+            if required.amount() > available.amount() {
+                return Err(RiskRefusal::InsufficientMargin {
+                    required,
+                    available,
+                });
+            }
+            let required_cash =
+                tantra_core::Money::new(m.min_cash_ratio * required.amount(), required.currency());
+            if m.available_cash.amount() < required_cash.amount() {
+                return Err(RiskRefusal::CashCollateralRatioBreached {
+                    required_cash,
+                    available_cash: m.available_cash,
+                    min_cash_ratio: m.min_cash_ratio,
+                });
+            }
+        }
+        if let (Some(cap), Some(liq)) = (self.limits.max_adv_participation, &ctx.liquidity) {
+            match liq.adv20_qty.filter(|a| a.is_positive()) {
+                Some(adv20) => {
+                    if quantity.value() > cap * adv20.value() {
+                        return Err(RiskRefusal::AdvParticipationExceeded {
+                            instrument: instrument.clone(),
+                            quantity,
+                            adv20,
+                            max_fraction: cap,
+                        });
+                    }
+                }
+                None if self.limits.strictness.is_fail_closed() => {
+                    return Err(RiskRefusal::MissingReferenceData {
+                        instrument: Some(instrument.clone()),
+                        field: ReferenceField::Adv20,
+                    });
+                }
+                None => {}
+            }
+        } else if self.limits.max_adv_participation.is_some()
+            && ctx.liquidity.is_none()
+            && self.limits.strictness.is_fail_closed()
+        {
+            return Err(RiskRefusal::MissingReferenceData {
+                instrument: Some(instrument.clone()),
+                field: ReferenceField::Adv20,
+            });
+        }
+        Ok(())
+    }
+
+    /// Restricted-scrip and account kill-switch checks (after the global/algo halts).
+    ///
+    /// Reducing placements are exempt from the restricted list only; an operator account
+    /// halt blocks every order of that account, mirroring an operator algo halt. An order
+    /// without a `client_id` is never blocked by an account halt.
+    fn check_scoped(
+        &mut self,
+        algo_id: &str,
+        instrument: &InstrumentId,
+        client_id: Option<&str>,
+        op: GateOp,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        if !self.account_halts.is_empty() {
+            if let Some(acc) = client_id {
+                if let Some(reason) = self.account_halts.get(&AccountId::new(acc)) {
+                    let r = RiskRefusal::AccountHalted {
+                        account: acc.to_string(),
+                        reason: reason.clone(),
+                    };
+                    return Err(
+                        self.refuse(r, RefCtx::new(Some(algo_id), Some(instrument), Some(now)))
+                    );
+                }
+            }
+        }
+        if !matches!(op, GateOp::PlaceReducing) && self.restricted.contains(instrument) {
+            let r = RiskRefusal::RestrictedScrip {
+                instrument: instrument.clone(),
+            };
+            return Err(self.refuse(r, RefCtx::new(Some(algo_id), Some(instrument), Some(now))));
+        }
+        Ok(())
+    }
+
+    /// Boot-time setter for the restricted-scrip list (replaces the set; unaudited).
+    pub fn set_restricted_scrips(&mut self, scrips: impl IntoIterator<Item = InstrumentId>) {
+        self.restricted = scrips.into_iter().collect();
+    }
+
+    /// Whether the instrument is on the restricted list.
+    pub fn is_scrip_restricted(&self, instrument: &InstrumentId) -> bool {
+        self.restricted.contains(instrument)
+    }
+
+    /// Replace the restricted-scrip list, with an audit record.
+    pub fn set_restricted_scrips_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        scrips: impl IntoIterator<Item = InstrumentId>,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        let from = self.restricted.len();
+        self.set_restricted_scrips(scrips);
+        self.audited(
+            now,
+            operator,
+            crate::audit::StateScope::Config("restricted_scrips".to_string()),
+            format!("{from} restricted"),
+            format!("{} restricted", self.restricted.len()),
+            "set_restricted_scrips",
+        )
+    }
+
+    /// Engage a scoped kill switch, with an audit record. Global and algo scopes use
+    /// the existing halt state; account and MCP scopes are engine-owned and snapshotted.
+    pub fn engage_kill_switch_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        scope: KillSwitchScope,
+        reason: String,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        use crate::audit::StateScope;
+        match scope {
+            KillSwitchScope::Global => {
+                let from = Self::global_label(&self.global_state);
+                self.halt_global(reason, now);
+                let to = Self::global_label(&self.global_state);
+                self.audited(
+                    now,
+                    operator,
+                    StateScope::Global,
+                    from,
+                    to,
+                    "engage_kill_switch",
+                )
+            }
+            KillSwitchScope::Algo(id) => {
+                let from = Self::algo_label(self.algo_states.get(&id));
+                self.halt_algo(&id, reason, now);
+                let to = Self::algo_label(self.algo_states.get(&id));
+                self.audited(
+                    now,
+                    operator,
+                    StateScope::Algo(id.to_string()),
+                    from,
+                    to,
+                    "engage_kill_switch",
+                )
+            }
+            KillSwitchScope::Account(id) => {
+                let from = if self.account_halts.contains_key(&id) {
+                    "halted"
+                } else {
+                    "active"
+                };
+                self.account_halts.insert(id.clone(), reason.clone());
+                self.audited(
+                    now,
+                    operator,
+                    StateScope::Account(id.to_string()),
+                    from.to_string(),
+                    format!("Halted {{ reason: {reason:?} }}"),
+                    "engage_kill_switch",
+                )
+            }
+            KillSwitchScope::Mcp => {
+                let from = if self.mcp_halt.is_some() {
+                    "halted"
+                } else {
+                    "active"
+                };
+                self.mcp_halt = Some(reason.clone());
+                self.audited(
+                    now,
+                    operator,
+                    StateScope::Mcp,
+                    from.to_string(),
+                    format!("Halted {{ reason: {reason:?} }}"),
+                    "engage_kill_switch",
+                )
+            }
+        }
+    }
+
+    /// Release a scoped kill switch, with an audit record. Global and algo scopes keep
+    /// their limit-halt restriction ([`crate::ResumeError`]).
+    pub fn release_kill_switch_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        scope: KillSwitchScope,
+        now: DateTime<Utc>,
+    ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
+        use crate::audit::StateScope;
+        match scope {
+            KillSwitchScope::Global => self.resume_global_by(operator, now),
+            KillSwitchScope::Algo(id) => self.resume_algo_by(operator, id.as_str(), now),
+            KillSwitchScope::Account(id) => {
+                let from = if self.account_halts.remove(&id).is_some() {
+                    "halted"
+                } else {
+                    "active"
+                };
+                Ok(self.audited(
+                    now,
+                    operator,
+                    StateScope::Account(id.to_string()),
+                    from.to_string(),
+                    "active".to_string(),
+                    "release_kill_switch",
+                ))
+            }
+            KillSwitchScope::Mcp => {
+                let from = if self.mcp_halt.take().is_some() {
+                    "halted"
+                } else {
+                    "active"
+                };
+                Ok(self.audited(
+                    now,
+                    operator,
+                    StateScope::Mcp,
+                    from.to_string(),
+                    "active".to_string(),
+                    "release_kill_switch",
+                ))
+            }
+        }
+    }
+
+    /// Gate for MCP tools that trade. The engine cannot see an order's origin, so the
+    /// runtime MCP surface must call this before accepting any MCP tool that trades
+    /// (agent plan 0023). A global halt takes precedence.
+    ///
+    /// # Errors
+    /// [`RiskRefusal::GlobalHalted`] under a global halt, else [`RiskRefusal::McpHalted`]
+    /// when the MCP kill switch is engaged.
+    pub fn check_mcp_gate(&self) -> Result<(), RiskRefusal> {
+        if let GlobalState::Halted { reason, .. } = &self.global_state {
+            return Err(RiskRefusal::GlobalHalted {
+                reason: reason.clone(),
+            });
+        }
+        match &self.mcp_halt {
+            Some(reason) => Err(RiskRefusal::McpHalted {
+                reason: reason.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// [`Self::check_order`] for an order the caller has verified, against its own
@@ -1649,7 +1970,7 @@ impl RiskEngine {
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         self.defer_exit = false;
-        self.check_order_attested(order, now, true)
+        self.check_order_attested(order, now, true, None)
     }
 
     /// [`Self::check_order`] that does not record a refusal a closing order could lift
@@ -1668,7 +1989,7 @@ impl RiskEngine {
         // A stale parked refusal (from a check that panicked) must not leak into this one.
         self.deferred = None;
         self.defer_exit = true;
-        let result = self.check_order_attested(order, now, false);
+        let result = self.check_order_attested(order, now, false, None);
         self.defer_exit = false;
         match (result, self.deferred.take()) {
             (Ok(()), _) => Ok(()),
@@ -1700,6 +2021,7 @@ impl RiskEngine {
         order: &OrderRequest,
         now: DateTime<Utc>,
         reduces_position: bool,
+        ctx: Option<&PreTradeContext>,
     ) -> Result<(), RiskRefusal> {
         self.roll_to(now);
         // Enforce structural order validation per SEBI & market rules
@@ -1750,6 +2072,10 @@ impl RiskEngine {
             now,
             order.trace_context.as_ref(),
             reduces_position,
+            Extras {
+                client_id: order.client_id.as_deref(),
+                ctx,
+            },
         )
     }
 
@@ -1766,6 +2092,7 @@ impl RiskEngine {
         now: DateTime<Utc>,
         trace_context: Option<&TraceContext>,
         reduces_position: bool,
+        extras: Extras<'_>,
     ) -> Result<(), RiskRefusal> {
         let start_time = crate::metrics::EvalTimer::start();
 
@@ -1806,7 +2133,7 @@ impl RiskEngine {
             GateOp::Place(side)
         };
         let result = self.evaluate_core_checks(
-            algo_id, instrument, op, side, quantity, price_spec, now, true,
+            algo_id, instrument, op, side, quantity, price_spec, now, true, extras,
         );
 
         let duration_secs = start_time.elapsed_secs();
@@ -2116,14 +2443,25 @@ impl RiskEngine {
         price_spec: PriceSpec,
         now: DateTime<Utc>,
         emit_metrics: bool,
+        extras: Extras<'_>,
     ) -> Result<(), RiskRefusal> {
         // 1-2.5. Kill-switch, reduce-only, market circuit, algo halt, algo registry.
         self.check_gate_state(algo_id, op, now)?;
+
+        // 2.6. Restricted scrips and account kill switch (after the global halt).
+        self.check_scoped(algo_id, instrument, extras.client_id, op, now)?;
 
         // 4-6. Reference-data rules: staleness, price band, market collar,
         //      max quantity, freeze limit, max notional.
         if let Err(r) = self.check_reference_rules(instrument, side, quantity, price_spec, now) {
             return Err(self.refuse(r, RefCtx::new(Some(algo_id), Some(instrument), Some(now))));
+        }
+
+        // 6.5. Caller-supplied margin and liquidity context (pure; before any commit).
+        if let Some(ctx) = extras.ctx {
+            if let Err(r) = self.check_context(instrument, op, quantity, ctx) {
+                return Err(self.refuse(r, RefCtx::new(Some(algo_id), Some(instrument), Some(now))));
+            }
         }
 
         // 7. Maximum Daily Loss Check
@@ -2580,6 +2918,7 @@ impl RiskEngine {
             PriceSpec::from_limit(limit_price),
             now,
             false,
+            Extras::default(),
         )
     }
 
@@ -2908,5 +3247,24 @@ impl crate::audit::RiskControl for RiskEngine {
         now: DateTime<Utc>,
     ) -> crate::audit::StateChange {
         RiskEngine::unregister_algo_by(self, operator, algo_id, now)
+    }
+
+    fn engage_kill_switch_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        scope: KillSwitchScope,
+        reason: String,
+        now: DateTime<Utc>,
+    ) -> crate::audit::StateChange {
+        RiskEngine::engage_kill_switch_by(self, operator, scope, reason, now)
+    }
+
+    fn release_kill_switch_by(
+        &mut self,
+        operator: &crate::audit::OperatorId,
+        scope: KillSwitchScope,
+        now: DateTime<Utc>,
+    ) -> Result<crate::audit::StateChange, crate::audit::ResumeError> {
+        RiskEngine::release_kill_switch_by(self, operator, scope, now)
     }
 }

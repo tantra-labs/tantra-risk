@@ -67,6 +67,12 @@ pub struct RiskSnapshot {
     /// Per-scrip OTR halts with their halt time (sorted by instrument; v2).
     #[serde(default)]
     pub scrip_halts: Vec<(InstrumentId, DateTime<Utc>)>,
+    /// Account kill switches (account id to reason).
+    #[serde(default)]
+    pub account_halts: BTreeMap<String, String>,
+    /// MCP kill switch reason, when engaged.
+    #[serde(default)]
+    pub mcp_halt: Option<String>,
 }
 
 impl RiskSnapshot {
@@ -222,6 +228,12 @@ impl RiskEngine {
                 .collect(),
             reduce_only_before_halt: self.reduce_only_before_halt,
             scrip_halts,
+            account_halts: self
+                .account_halts
+                .iter()
+                .map(|(k, v)| (k.as_str().to_string(), v.clone()))
+                .collect(),
+            mcp_halt: self.mcp_halt.clone(),
         }
     }
 
@@ -250,6 +262,15 @@ impl RiskEngine {
                 let e = self.scrip_halts.entry(inst.clone()).or_insert(*at);
                 *e = (*e).min(*at);
             }
+        }
+        // Operator kill switches persist across days and are never relaxed by restore.
+        for (id, reason) in &snapshot.account_halts {
+            self.account_halts
+                .entry(tantra_core::AccountId::new(id.as_str()))
+                .or_insert_with(|| reason.clone());
+        }
+        if self.mcp_halt.is_none() {
+            self.mcp_halt = snapshot.mcp_halt.clone();
         }
         if self.market_circuit.is_none() {
             self.market_circuit = snapshot.market_circuit.clone();

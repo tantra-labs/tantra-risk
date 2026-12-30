@@ -187,6 +187,11 @@ pub struct RiskLimits {
     /// `Some(0)` is invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_otr_events_per_tracker: Option<u32>,
+
+    /// Maximum order quantity as a fraction of the 20-day ADV, `0 < x <= 1`
+    /// (applied by `check_order_with_context`). `None` = no participation rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_adv_participation: Option<Decimal>,
 }
 
 impl RiskLimits {
@@ -223,6 +228,11 @@ impl RiskLimits {
         }
         for qty in self.freeze_limits.values() {
             if !qty.is_positive() {
+                return false;
+            }
+        }
+        if let Some(f) = self.max_adv_participation {
+            if f <= Decimal::ZERO || f > Decimal::ONE {
                 return false;
             }
         }

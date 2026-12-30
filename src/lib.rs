@@ -31,6 +31,7 @@
 pub mod algo_registry;
 pub mod audit;
 pub mod concentration_gate;
+pub mod context;
 pub mod engine;
 pub mod error;
 pub mod limits;
@@ -55,6 +56,7 @@ pub use concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, InstrumentClassification,
     InstrumentEntry, ProposedExposure, WeightChange, evaluate_concentration,
 };
+pub use context::{KillSwitchScope, LiquidityCheckContext, MarginCheckContext, PreTradeContext};
 pub use engine::{DeferredRefusal, GateRefusal, RiskEngine};
 pub use error::RiskError;
 pub use limits::{
