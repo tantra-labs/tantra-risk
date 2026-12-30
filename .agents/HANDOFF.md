@@ -1,11 +1,12 @@
 # HANDOFF — tantra-risk
 
-**Status** (2026-12-28): two open gaps (`0015` latency CI gate, `0019` data-driven `RiskPolicy` + `RiskLimits::validate`). Engine state is private, keyed on `AlgoId`, and every resume names an operator.
+**Status** (2026-12-30): plan 0005 closed; two open gaps (`0015` latency CI gate, `0019` data-driven `RiskPolicy` + `RiskLimits::validate`). Engine state is private, keyed on `AlgoId`, and every resume names an operator.
 **Repo**: `tantra-risk` · **Branch**: `main`
 
 ## Phase / Slice Status
 
 - **Open**: `0015` (confirm `p99.99 < 15 µs` on an isolated `isolcpus` host and gate it in CI), `0019` (data-driven `RiskPolicy`, `RiskLimits::validate`).
+- **Done 2026-12-30 (plan 0005, root plan 0037)**: `check_modify` on a `RestingOrderSnapshot` (price-only modifies are notional-checked; foreign algo refused), stop-trigger band/side checks, collar only on `Market`, `TradingSpec` lot/tick gate, fraction `max_position_concentration` (legacy `_pct` read as pct/100), ATR/ADR `check_trade_plan` inputs (`a5112fe`, gap 0021); `check_order_with_context` margin (SEBI 50:50) + ADV, restricted scrips, `KillSwitchScope::{Global, Account, Algo, Mcp}` persisted in the snapshot (`0d47093`); per-account daily loss + order rate, fail closed past the tracked-account cap (`c6d1693`, gap 0022). Runtime wiring is tantra-runtime gap 0080 item 3. Account halts do not reach modifies (`RestingOrderSnapshot`/`ModifyRequest` carry no account). Account kill switch also blocks reducing orders (operator-halt semantics).
 - Done (git history): `AlgoId` keying (`f96fa95`, gap 0012), private state + audited resume (`13804f3`, gap 0011), gaps 0013/0014/0016/0018.
 
 ## Decisions & Discoveries
