@@ -128,6 +128,13 @@ pub trait RiskGate {
         limit_price: Option<Price>,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal>;
+    /// See [`crate::RiskEngine::check_modify`].
+    fn check_modify(
+        &mut self,
+        resting: &crate::modify::RestingOrderSnapshot,
+        req: &tantra_core::ModifyRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal>;
     /// See [`crate::RiskEngine::check_decision`].
     fn check_decision(
         &mut self,

@@ -146,8 +146,17 @@ pub struct RiskLimits {
 
     /// Maximum single-scrip position concentration as a percentage of total
     /// portfolio equity (e.g., 10.0 means max 10% in any one scrip).
+    ///
+    /// Deprecated percent form: read as `pct / 100`. Prefer
+    /// [`Self::max_position_concentration`]; if both are set they must agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_position_concentration_pct: Option<Decimal>,
+
+    /// Maximum single-scrip position concentration as a fraction of total
+    /// portfolio equity: `0 < x <= 1`, e.g. `0.10` = 10%. Same scale as the
+    /// concentration and sizing gates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_position_concentration: Option<Decimal>,
 
     /// Maximum gross leverage for intraday (MIS) products.
     /// E.g., 5.0 means max 5x leverage on gross exposure vs equity.
@@ -217,6 +226,33 @@ impl RiskLimits {
                 return false;
             }
         }
+        if let Some(f) = self.max_position_concentration {
+            if f <= Decimal::ZERO || f > Decimal::ONE {
+                return false;
+            }
+        }
+        if let Some(p) = self.max_position_concentration_pct {
+            if p <= Decimal::ZERO || p > Decimal::from(100) {
+                return false;
+            }
+        }
+        if let (Some(f), Some(p)) = (
+            self.max_position_concentration,
+            self.max_position_concentration_pct,
+        ) {
+            if f != p / Decimal::from(100) {
+                return false;
+            }
+        }
         true
+    }
+
+    /// Effective single-scrip concentration cap as a fraction of equity:
+    /// the fraction field, else the deprecated percent field divided by 100.
+    pub fn effective_position_concentration(&self) -> Option<Decimal> {
+        self.max_position_concentration.or_else(|| {
+            self.max_position_concentration_pct
+                .map(|p| p / Decimal::from(100))
+        })
     }
 }

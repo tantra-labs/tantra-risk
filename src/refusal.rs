@@ -267,6 +267,26 @@ pub enum RiskRefusal {
         reasons: Vec<tantra_core::SuitabilityReason>,
     },
 
+    /// Quantity is not a whole multiple of the instrument's lot size.
+    LotSizeViolation {
+        /// Instrument being traded
+        instrument: InstrumentId,
+        /// Offending quantity
+        quantity: Quantity,
+        /// Required lot size
+        lot_size: Quantity,
+    },
+
+    /// A limit or trigger price is not a multiple of the instrument's tick size.
+    TickSizeViolation {
+        /// Instrument being traded
+        instrument: InstrumentId,
+        /// Offending price
+        price: Price,
+        /// Required tick size
+        tick_size: Decimal,
+    },
+
     /// Order failed structural or tick validation.
     InvalidOrder {
         /// Description of failure
@@ -527,6 +547,22 @@ impl fmt::Display for RiskRefusal {
                     .join("; ");
                 write!(f, "Options suitability refused: {joined}")
             }
+            Self::LotSizeViolation {
+                instrument,
+                quantity,
+                lot_size,
+            } => write!(
+                f,
+                "Quantity {quantity} for {instrument} is not a multiple of lot size {lot_size}"
+            ),
+            Self::TickSizeViolation {
+                instrument,
+                price,
+                tick_size,
+            } => write!(
+                f,
+                "Price {price} for {instrument} is not a multiple of tick size {tick_size}"
+            ),
             Self::InvalidOrder { error } => write!(f, "Invalid order: {error}"),
             Self::AmbiguousExchange { symbol } => write!(
                 f,
@@ -588,6 +624,8 @@ impl RiskRefusal {
             Self::MaxLossExceeded { .. } => "max_loss_exceeded",
             Self::StopWideningDenied { .. } => "stop_widening_denied",
             Self::OptionsSuitabilityRefused { .. } => "options_suitability_refused",
+            Self::LotSizeViolation { .. } => "lot_size",
+            Self::TickSizeViolation { .. } => "tick_size",
             Self::InvalidOrder { .. } => "invalid_order",
             Self::AmbiguousExchange { .. } => "ambiguous_exchange",
             Self::MissingReferenceData { .. } => "missing_reference_data",

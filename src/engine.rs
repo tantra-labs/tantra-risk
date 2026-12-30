@@ -9,8 +9,8 @@ use rust_decimal::prelude::ToPrimitive;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use tantra_core::{
-    AlgoId, Decision, Exchange, FillReport, InstrumentId, OrderRequest, OrderSide,
-    PositionSizingRequest, Price, PriceBand, Quantity, RiskBudget, TraceContext,
+    AlgoId, Decision, Exchange, FillReport, InstrumentId, ModifyRequest, OrderRequest, OrderSide,
+    OrderType, PositionSizingRequest, Price, PriceBand, Quantity, RiskBudget, TraceContext,
 };
 
 use tantra_core::OptionsCapitalCheck;
@@ -24,6 +24,7 @@ use crate::concentration_gate::{
     ConcentrationInput, ConcentrationLimits, ConcentrationReport, evaluate_concentration,
 };
 use crate::limits::RiskLimits;
+use crate::modify::{RestingOrderSnapshot, TradingSpec};
 use crate::options_suitability_gate::{
     OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
     evaluate_options_suitability,
@@ -69,6 +70,8 @@ pub struct RiskEngine {
     pub(crate) limits: RiskLimits,
     /// Scrip-wise price bands / circuit limits
     pub(crate) price_bands: HashMap<InstrumentId, PriceBand>,
+    /// Per-instrument lot/tick reference data (not snapshotted, like price bands).
+    trading_specs: HashMap<InstrumentId, TradingSpec>,
     /// Timestamps of recently approved orders for rate limiting
     pub(crate) order_history: VecDeque<DateTime<Utc>>,
     /// Cumulative daily realized loss (positive number representing loss in INR)
@@ -104,6 +107,39 @@ enum GateOp {
     PlaceReducing,
     /// Modification of a resting order.
     Modify,
+}
+
+/// Prices of an order under evaluation: limit and trigger legs plus whether it is a
+/// market order (the only kind the price collar applies to). `Copy`, allocation-free.
+#[derive(Debug, Clone, Copy)]
+struct PriceSpec {
+    limit: Option<Price>,
+    trigger: Option<Price>,
+    market: bool,
+}
+
+impl PriceSpec {
+    fn from_order_type(t: &OrderType) -> Self {
+        Self {
+            limit: t.limit_price(),
+            trigger: t.trigger_price(),
+            market: matches!(t, OrderType::Market),
+        }
+    }
+
+    /// A bare optional limit price: `None` means a market order.
+    fn from_limit(limit: Option<Price>) -> Self {
+        Self {
+            limit,
+            trigger: None,
+            market: limit.is_none(),
+        }
+    }
+
+    /// Price used for notional: limit, else trigger.
+    fn eval_price(&self) -> Option<Price> {
+        self.limit.or(self.trigger)
+    }
 }
 
 /// Outcome of [`RiskEngine::check_order_deferring_exit`] when the order is refused.
@@ -174,6 +210,7 @@ impl Default for RiskEngine {
             otr_config: OtrConfig::default(),
             limits: RiskLimits::default(),
             price_bands: HashMap::new(),
+            trading_specs: HashMap::new(),
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
@@ -206,6 +243,7 @@ impl RiskEngine {
             otr_config,
             limits,
             price_bands: HashMap::new(),
+            trading_specs: HashMap::new(),
             order_history: VecDeque::new(),
             daily_loss: Decimal::ZERO,
             session_day: None,
@@ -487,6 +525,13 @@ impl RiskEngine {
     /// Update or register a scrip-wise price band.
     pub fn set_price_band(&mut self, instrument: InstrumentId, band: PriceBand) {
         self.price_bands.insert(instrument, band);
+    }
+
+    /// Register lot/tick reference data. When set, quantities must be whole multiples of
+    /// `lot_size` and limit/trigger prices multiples of `tick_size`; without a spec the
+    /// rule is not applied.
+    pub fn set_trading_spec(&mut self, instrument: InstrumentId, spec: TradingSpec) {
+        self.trading_specs.insert(instrument, spec);
     }
 
     /// Validate that a price is within the scrip's operational price band.
@@ -1397,7 +1442,7 @@ impl RiskEngine {
                 instrument,
                 *side,
                 *qty,
-                *price_limit,
+                PriceSpec::from_limit(*price_limit),
                 now,
                 None,
                 false,
@@ -1424,10 +1469,10 @@ impl RiskEngine {
             }
             // A modify passes the same gate state, OTR and reference-data rules as a
             // placement, using the decision's own instrument (it carries its exchange).
-            // No price collar: a modify does not create a market order. The gate is
-            // position-free, so a price-only modify cannot be notional-checked (the
-            // original quantity is unknown) and exposure increase versus the resting
-            // order cannot be detected; the upstream OMS owns that. Modifies do not
+            // No price collar: a modify does not create a market order. This arm has no
+            // resting-order context, so a price-only modify cannot be notional-checked
+            // (the open quantity is unknown). Callers holding the resting order MUST use
+            // [`RiskEngine::check_modify`], which closes that bypass. Modifies do not
             // touch `order_history` / the order rate limit (out of scope).
             Decision::ModifyOrder {
                 instrument,
@@ -1458,6 +1503,105 @@ impl RiskEngine {
                 self.commit_otr(algo_id.as_str(), instrument, GateOp::Modify, now);
                 Ok(())
             }
+        }
+    }
+
+    /// Gate a modification of a resting order with full order context (gap 0021).
+    ///
+    /// Builds the effective order type and quantity (`req` fields over `resting`) and runs
+    /// the placement reference rules on them: band on limit and trigger, stop ordering,
+    /// lot/tick, quantity limits and notional always (priced at limit, else trigger, else
+    /// band reference). No market collar unless the effective type is `Market`. Then
+    /// daily loss and OTR (recorded only on approval), as for `Decision::ModifyOrder`.
+    ///
+    /// # Errors
+    /// [`RiskRefusal::InvalidOrder`] for a malformed request, an instrument mismatch or a
+    /// price the effective order type cannot carry; otherwise the usual gate refusals.
+    pub fn check_modify(
+        &mut self,
+        resting: &RestingOrderSnapshot,
+        req: &ModifyRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        self.roll_to(now);
+        let algo_id = req.algo_id.as_str();
+        let instrument = &req.instrument;
+        let ctx = RefCtx::new(Some(algo_id), Some(instrument), Some(now));
+        let invalid =
+            |this: &mut Self, error: String| this.refuse(RiskRefusal::InvalidOrder { error }, ctx);
+        if let Err(e) = req.validate() {
+            return Err(invalid(self, e.to_string()));
+        }
+        if req.instrument != resting.instrument {
+            return Err(invalid(
+                self,
+                format!(
+                    "modify instrument {} does not match resting order instrument {}",
+                    req.instrument, resting.instrument
+                ),
+            ));
+        }
+        // SEBI attribution: only the algo that placed the order may modify it.
+        if req.algo_id != resting.algo_id {
+            return Err(invalid(
+                self,
+                format!(
+                    "modify algo_id {} does not match resting order algo_id {}",
+                    req.algo_id.as_str(),
+                    resting.algo_id.as_str()
+                ),
+            ));
+        }
+        self.check_gate_state(algo_id, GateOp::Modify, now)?;
+
+        let effective = match Self::effective_order_type(resting, req) {
+            Ok(t) => t,
+            Err(error) => return Err(invalid(self, error)),
+        };
+        let qty = req.new_qty.unwrap_or(resting.open_qty);
+        if !qty.is_positive() {
+            return Err(invalid(self, "effective quantity must be positive".into()));
+        }
+        let ps = PriceSpec::from_order_type(&effective);
+        if let Err(r) = self.check_reference_rules(instrument, resting.side, qty, ps, now) {
+            return Err(self.refuse(r, ctx));
+        }
+        self.check_daily_loss(algo_id, GateOp::Modify, now)?;
+        self.check_otr(algo_id, instrument, now, true)?;
+        self.commit_otr(algo_id, instrument, GateOp::Modify, now);
+        Ok(())
+    }
+
+    /// Resting order type with the request's type/price/trigger changes applied.
+    fn effective_order_type(
+        resting: &RestingOrderSnapshot,
+        req: &ModifyRequest,
+    ) -> Result<OrderType, String> {
+        let base = req.new_order_type.unwrap_or(resting.order_type);
+        let cannot = |what: &str| format!("{what} cannot be applied to a {base:?} order");
+        match base {
+            OrderType::Market => {
+                if req.new_price.is_some() || req.new_trigger_price.is_some() {
+                    return Err(cannot("price/trigger"));
+                }
+                Ok(OrderType::Market)
+            }
+            OrderType::Limit(p) => {
+                if req.new_trigger_price.is_some() {
+                    return Err(cannot("trigger price"));
+                }
+                Ok(OrderType::Limit(req.new_price.unwrap_or(p)))
+            }
+            OrderType::StopLoss(t) => {
+                if req.new_price.is_some() {
+                    return Err(cannot("limit price"));
+                }
+                Ok(OrderType::StopLoss(req.new_trigger_price.unwrap_or(t)))
+            }
+            OrderType::StopLimit { trigger, limit } => Ok(OrderType::StopLimit {
+                trigger: req.new_trigger_price.unwrap_or(trigger),
+                limit: req.new_price.unwrap_or(limit),
+            }),
         }
     }
 
@@ -1596,13 +1740,13 @@ impl RiskEngine {
             return Err(refusal);
         }
 
-        let price_limit = order.order_type.limit_price();
+        let price_spec = PriceSpec::from_order_type(&order.order_type);
         self.evaluate_core(
             order.algo_id.as_str(),
             &order.instrument,
             order.side,
             order.quantity,
-            price_limit,
+            price_spec,
             now,
             order.trace_context.as_ref(),
             reduces_position,
@@ -1618,7 +1762,7 @@ impl RiskEngine {
         instrument: &InstrumentId,
         side: OrderSide,
         quantity: Quantity,
-        limit_price: Option<Price>,
+        price_spec: PriceSpec,
         now: DateTime<Utc>,
         trace_context: Option<&TraceContext>,
         reduces_position: bool,
@@ -1662,14 +1806,7 @@ impl RiskEngine {
             GateOp::Place(side)
         };
         let result = self.evaluate_core_checks(
-            algo_id,
-            instrument,
-            op,
-            side,
-            quantity,
-            limit_price,
-            now,
-            true,
+            algo_id, instrument, op, side, quantity, price_spec, now, true,
         );
 
         let duration_secs = start_time.elapsed_secs();
@@ -1703,13 +1840,75 @@ impl RiskEngine {
         instrument: &InstrumentId,
         side: OrderSide,
         quantity: Quantity,
-        limit_price: Option<Price>,
+        price_spec: PriceSpec,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
-        self.check_price_band(instrument, limit_price, now)?;
-        self.check_market_collar(instrument, side, limit_price)?;
+        // Band (and staleness) on the limit leg and on the trigger leg.
+        self.check_price_band(instrument, price_spec.limit, now)?;
+        if price_spec.trigger.is_some() {
+            self.check_price_band(instrument, price_spec.trigger, now)?;
+        }
+        Self::check_stop_ordering(side, price_spec)?;
+        self.check_lot_tick(instrument, quantity, price_spec)?;
+        // The collar applies to market orders only; a stop-market is band-checked on its trigger.
+        if price_spec.market {
+            self.check_market_collar(instrument, side, None)?;
+        }
         self.check_quantity_limits(instrument, quantity)?;
-        self.check_notional(instrument, quantity, limit_price)
+        self.check_notional(instrument, quantity, price_spec.eval_price())
+    }
+
+    /// A stop-limit's limit must not sit on the unfavourable side of its trigger:
+    /// Buy `limit >= trigger`, Sell `limit <= trigger`.
+    fn check_stop_ordering(side: OrderSide, ps: PriceSpec) -> Result<(), RiskRefusal> {
+        if let (Some(limit), Some(trigger)) = (ps.limit, ps.trigger) {
+            let ok = match side {
+                OrderSide::Buy => limit.value() >= trigger.value(),
+                OrderSide::Sell => limit.value() <= trigger.value(),
+            };
+            if !ok {
+                return Err(RiskRefusal::InvalidOrder {
+                    error: format!(
+                        "stop-limit {side:?} limit {limit} must be {} trigger {trigger}",
+                        if matches!(side, OrderSide::Buy) {
+                            ">="
+                        } else {
+                            "<="
+                        }
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Lot and tick alignment, applied only when a [`TradingSpec`] is set for the instrument.
+    fn check_lot_tick(
+        &self,
+        instrument: &InstrumentId,
+        quantity: Quantity,
+        ps: PriceSpec,
+    ) -> Result<(), RiskRefusal> {
+        let Some(spec) = self.trading_specs.get(instrument) else {
+            return Ok(());
+        };
+        if !(quantity.value() % spec.lot_size.value()).is_zero() {
+            return Err(RiskRefusal::LotSizeViolation {
+                instrument: instrument.clone(),
+                quantity,
+                lot_size: spec.lot_size,
+            });
+        }
+        for price in [ps.limit, ps.trigger].into_iter().flatten() {
+            if !(price.value() % spec.tick_size).is_zero() {
+                return Err(RiskRefusal::TickSizeViolation {
+                    instrument: instrument.clone(),
+                    price,
+                    tick_size: spec.tick_size,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Steps 4.0 and 4: reference staleness (fail-closed only) and limit-price
@@ -1914,7 +2113,7 @@ impl RiskEngine {
         op: GateOp,
         side: OrderSide,
         quantity: Quantity,
-        limit_price: Option<Price>,
+        price_spec: PriceSpec,
         now: DateTime<Utc>,
         emit_metrics: bool,
     ) -> Result<(), RiskRefusal> {
@@ -1923,7 +2122,7 @@ impl RiskEngine {
 
         // 4-6. Reference-data rules: staleness, price band, market collar,
         //      max quantity, freeze limit, max notional.
-        if let Err(r) = self.check_reference_rules(instrument, side, quantity, limit_price, now) {
+        if let Err(r) = self.check_reference_rules(instrument, side, quantity, price_spec, now) {
             return Err(self.refuse(r, RefCtx::new(Some(algo_id), Some(instrument), Some(now))));
         }
 
@@ -2378,7 +2577,7 @@ impl RiskEngine {
             GateOp::Place(side),
             side,
             quantity,
-            limit_price,
+            PriceSpec::from_limit(limit_price),
             now,
             false,
         )
@@ -2397,7 +2596,7 @@ impl RiskEngine {
         total_equity: Decimal,
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
-        if let Some(max_pct) = self.limits.max_position_concentration_pct {
+        if let Some(max_frac) = self.limits.effective_position_concentration() {
             if total_equity <= Decimal::ZERO {
                 if self.limits.strictness.is_fail_closed() {
                     let r = RiskRefusal::MissingReferenceData {
@@ -2407,8 +2606,9 @@ impl RiskEngine {
                     return Err(self.refuse(r, RefCtx::new(None, Some(instrument), Some(now))));
                 }
             } else {
-                let concentration = (position_value / total_equity) * Decimal::from(100);
-                if concentration > max_pct {
+                let concentration = position_value / total_equity;
+                if concentration > max_frac {
+                    let max_pct = max_frac * Decimal::from(100);
                     let r = RiskRefusal::PositionConcentrationExceeded {
                         instrument: instrument.clone(),
                         position_value,
@@ -2513,25 +2713,27 @@ impl RiskEngine {
     ///
     /// Runs [`validate_trade_plan`] with the engine's configured
     /// `price_collar_bps` (when present) and the engine's stop-protection
-    /// configuration. Pure, synchronous, `Result<(), RiskRefusal>` on the same
-    /// check-path style as the order checks.
+    /// configuration. `atr` / `adr_pct` are the scrip's ATR and ADR% when known;
+    /// `None` skips the corresponding rule. Pure, synchronous, `Result<(), RiskRefusal>`
+    /// on the same check-path style as the order checks.
     pub fn check_trade_plan(
         &mut self,
         plan: &tantra_research::TradePlan,
         reference: Price,
-        // Kept for public API stability (callers in other repos pass it); currently unused.
-        _now: DateTime<Utc>,
+        atr: Option<Decimal>,
+        adr_pct: Option<Decimal>,
+        now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         let collar_bps = self.limits.price_collar_bps.map(Decimal::from);
         let result = validate_trade_plan(
             plan,
             reference,
-            None,
-            None,
+            atr,
+            adr_pct,
             collar_bps,
             &self.stop_protection,
         );
-        result.map_err(|r| self.refuse(r, RefCtx::new(None, None, Some(_now))))
+        result.map_err(|r| self.refuse(r, RefCtx::new(None, None, Some(now))))
     }
 
     /// Synchronously validate a trailing-stop update (no-widening TSL rule).
@@ -2625,6 +2827,15 @@ impl crate::audit::RiskGate for RiskEngine {
         now: DateTime<Utc>,
     ) -> Result<(), RiskRefusal> {
         RiskEngine::check_order_fast(self, algo_id, instrument, side, quantity, limit_price, now)
+    }
+
+    fn check_modify(
+        &mut self,
+        resting: &RestingOrderSnapshot,
+        req: &ModifyRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), RiskRefusal> {
+        RiskEngine::check_modify(self, resting, req, now)
     }
 
     fn check_decision(

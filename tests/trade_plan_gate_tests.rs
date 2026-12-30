@@ -277,6 +277,8 @@ fn engine_check_trade_plan_reuses_price_collar() {
     let res = engine.check_trade_plan(
         &outside,
         Price::try_new(Decimal::from(2500)).unwrap(),
+        None,
+        None,
         chrono::Utc::now(),
     );
     assert!(matches!(
@@ -288,6 +290,8 @@ fn engine_check_trade_plan_reuses_price_collar() {
     let res = engine.check_trade_plan(
         &inside,
         Price::try_new(Decimal::from(2500)).unwrap(),
+        None,
+        None,
         chrono::Utc::now(),
     );
     assert!(res.is_ok(), "expected in-collar plan to pass, got {res:?}");
@@ -359,4 +363,24 @@ fn new_refusals_serde_roundtrip() {
         let back: RiskRefusal = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(refusal, back);
     }
+}
+
+#[test]
+fn engine_check_trade_plan_uses_supplied_atr() {
+    let mut engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
+    // Stop distance 20 is inside 2% of 2500 (50) and passes without ATR.
+    let plan = make_plan(OrderSide::Buy, 2500, 2480);
+    let reference = Price::try_new(Decimal::from(2500)).unwrap();
+    let now = chrono::Utc::now();
+    assert!(
+        engine
+            .check_trade_plan(&plan, reference, None, None, now)
+            .is_ok()
+    );
+    // ATR 100 makes the minimum stop distance 50 (0.5 x ATR): 20 is too tight.
+    let res = engine.check_trade_plan(&plan, reference, Some(Decimal::from(100)), None, now);
+    assert!(
+        matches!(res, Err(RiskRefusal::StopTooTight { .. })),
+        "{res:?}"
+    );
 }

@@ -35,6 +35,7 @@ pub mod engine;
 pub mod error;
 pub mod limits;
 pub mod metrics;
+pub mod modify;
 pub mod options_suitability_gate;
 pub mod otr;
 pub mod refusal;
@@ -61,6 +62,7 @@ pub use limits::{
     RiskLimits, RiskStrictness,
 };
 pub use metrics::{RISK_EVAL_BUCKETS, RiskMetrics, global_metrics};
+pub use modify::{RestingOrderSnapshot, TradingSpec};
 pub use options_suitability_gate::{
     OptionsRiskProfile, OptionsSuitabilityError, OptionsSuitabilityInput, OptionsSuitabilityLimits,
     evaluate_options_suitability,
